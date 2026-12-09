@@ -1312,6 +1312,11 @@ pub fn exports_in(
         })
     };
     let entry = entry_calls(root, source, path.ends_with("__main__.py"));
+    let loggers: Vec<String> = named_children(root)
+        .into_iter()
+        .filter(|n| n.kind() == "expression_statement")
+        .flat_map(|n| super::effects::python_logger_names(text(n, source)))
+        .collect();
     let mut functions = Vec::new();
     let mut classes = Vec::new();
     for item in named_children(root) {
@@ -1321,6 +1326,11 @@ pub fn exports_in(
                 let Some(mut f) = function(path, definition, source, &decorators, false) else {
                     continue;
                 };
+                f.warnings = super::effects::port_warnings(
+                    super::Lang::Python,
+                    text(definition, source),
+                    &loggers,
+                );
                 let parser = definition
                     .child_by_field_name("return_type")
                     .is_some_and(|t| text(t, source).ends_with("ArgumentParser"));
@@ -3247,5 +3257,39 @@ mod tests {
                 ("neg_big", "unknown", Some("-99999999999999999999")),
             ]
         );
+    }
+
+    #[test]
+    fn logging_and_warnings_are_ported_with_warnings() {
+        use super::super::effects::{LOGS_THROUGH_LOGGING, PYTHON_WARNS};
+        let source = "import logging\nimport warnings\nimport os\n\n\
+            logger = logging.getLogger(__name__)\n\n\
+            def parse_config(text: str) -> dict:\n    logging.info('parsing %s', text)\n    return {'k': text}\n\n\
+            def via_logger(n: int) -> int:\n    logger.debug('n=%d', n)\n    return n * 2\n\n\
+            def deprecated(n: int) -> int:\n    warnings.warn('old', DeprecationWarning)\n    return n - 1\n\n\
+            def logs_to_stderr(n: int) -> int:\n    logger.info('n')\n    print(n, file=sys.stderr)\n    return n\n\n\
+            def logs_and_reads_env(n: int) -> str:\n    logger.info('n')\n    return os.environ['HOME']\n\n\
+            def plain(n: int) -> int:\n    return n\n";
+        let (fns, _) = exports("conf.py", source);
+        let get = |name: &str| fns.iter().find(|f| f.name == name).unwrap();
+        for name in ["parse_config", "via_logger"] {
+            assert_eq!(get(name).blocker, None, "{name}");
+            assert_eq!(get(name).warnings, [LOGS_THROUGH_LOGGING], "{name}");
+        }
+        assert_eq!(get("deprecated").blocker, None);
+        assert_eq!(get("deprecated").warnings, [PYTHON_WARNS]);
+        assert!(
+            get("logs_to_stderr")
+                .blocker
+                .as_deref()
+                .is_some_and(|b| b.starts_with("prints (`print`)"))
+        );
+        assert!(
+            get("logs_and_reads_env")
+                .blocker
+                .as_deref()
+                .is_some_and(|b| b.starts_with("reads the environment"))
+        );
+        assert!(get("plain").warnings.is_empty());
     }
 }

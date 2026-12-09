@@ -683,6 +683,7 @@ fn check_bridgeable(root: &Path, report: &mut Report, lang: Lang, seam_input: Op
     for unit in &mut report.units {
         let (mut exports, mut bridgeable) = (0, 0);
         let mut foreign = Vec::new();
+        let mut warnings = Vec::new();
         for file in &unit.files {
             if lang != Lang::Ts {
                 let found = python_exports.next().unwrap_or_else(|| {
@@ -705,6 +706,9 @@ fn check_bridgeable(root: &Path, report: &mut Report, lang: Lang, seam_input: Op
             };
             exports += defs.len();
             bridgeable += defs.iter().filter(|d| d.reason.is_none()).count();
+            for d in defs.iter().filter(|d| d.reason.is_none()) {
+                warnings.extend(d.warnings.iter().map(|w| port_warning(&d.name, w)));
+            }
             ts_memo.insert(file.clone(), defs);
         }
         // The same call chain `bridge` follows: a helper in another unit carries the state it reads
@@ -738,6 +742,13 @@ fn check_bridgeable(root: &Path, report: &mut Report, lang: Lang, seam_input: Op
         if matches!(unit.status, Status::Keep | Status::Blocked) {
             continue;
         }
+        for f in foreign
+            .iter()
+            .filter(|f| !kept.iter().any(|k| k.name == f.name))
+        {
+            warnings.extend(f.warnings.iter().map(|w| port_warning(&f.name, w)));
+        }
+        unit.notes.extend(warnings);
         if exports > 0 && bridgeable == 0 {
             unit.status = Status::Caution;
             let note = match lang {
@@ -833,6 +844,7 @@ fn ts_defs(
     for f in crate::bridge::ts_functions(root, file, &code, &types) {
         out.push(seam::Def {
             reason: crate::bridge::js_only_reason(&f, &types),
+            warnings: f.warnings,
             name: f.name,
             kind: "function",
             line: f.line,
@@ -841,12 +853,17 @@ fn ts_defs(
     for class in crate::ts::exports::exported_classes(file, &code) {
         out.push(seam::Def {
             reason: crate::bridge::class_reason(&class, &types, true),
+            warnings: Vec::new(),
             name: class.name.clone(),
             kind: "class",
             line: class.line,
         });
     }
     Some(out)
+}
+
+pub fn port_warning(name: &str, warning: &str) -> String {
+    format!("`{name}` {warning}.")
 }
 
 /// A `caution` unit is listed in `start_here` only when too few are ready; the report's table has

@@ -62,6 +62,8 @@ pub struct ExportedFn {
     /// keeps what was printed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub prints: bool,
+    #[serde(skip)]
+    pub warnings: Vec<String>,
     /// The exact source return type (C: `unsigned long`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_return: Option<String>,
@@ -413,6 +415,7 @@ fn functions(path: &str, source: &str, declarations: bool) -> Vec<ExportedFn> {
         Some(ExportedFn {
             mutates,
             prints,
+            warnings: crate::lang::effects::port_warnings(crate::lang::Lang::Ts, &code, &[]),
             name: exported.unwrap_or_else(|| id.name.as_str().to_string()),
             file: path.to_string(),
             line: line(f.span.start),
@@ -465,6 +468,7 @@ fn functions(path: &str, source: &str, declarations: bool) -> Vec<ExportedFn> {
         Some(ExportedFn {
             mutates,
             prints,
+            warnings: crate::lang::effects::port_warnings(crate::lang::Lang::Ts, &code, &[]),
             name: exported.unwrap_or(name),
             file: path.to_string(),
             line: line(span.start),
@@ -1032,5 +1036,30 @@ mod tests {
         let exported = exported_functions("b.js", "function f(a) {}\nexports.f = f;\n");
         assert_eq!(exported.len(), 1);
         assert!(exported_functions("c.js", "function f() {}\nfoo.exports = { f };\n").is_empty());
+    }
+
+    #[test]
+    fn process_emit_warning_is_ported_with_a_warning() {
+        let found = exported_functions(
+            "a.ts",
+            "export function deprecatedSum(a: number, b: number): number {\n\
+               process.emitWarning('old', 'DeprecationWarning');\n  return a + b;\n}\n\
+             export const warnsLoudly = (n: number): number => {\n\
+               process.emitWarning('x');\n  console.warn(n);\n  return n;\n};\n\
+             export const plain = (n: number): number => n;\n",
+        );
+        let get = |name: &str| found.iter().find(|f| f.name == name).unwrap();
+        assert_eq!(get("deprecatedSum").blocker, None);
+        assert_eq!(
+            get("deprecatedSum").warnings,
+            [crate::lang::effects::NODE_EMITS_WARNING]
+        );
+        assert!(
+            get("warnsLoudly")
+                .blocker
+                .as_deref()
+                .is_some_and(|b| b.starts_with("prints (`console.warn`)"))
+        );
+        assert!(get("plain").warnings.is_empty());
     }
 }

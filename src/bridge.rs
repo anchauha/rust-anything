@@ -3176,6 +3176,13 @@ pub fn bridge_as(opts: &Options, batch_flag: &str) -> Result<Outcome> {
             j.reason
         ));
     }
+    for f in &exports {
+        notes.extend(
+            f.warnings
+                .iter()
+                .map(|w| crate::analyze::port_warning(&f.name, w)),
+        );
+    }
     if lang == crate::lang::Lang::Ts {
         notes.extend(kind_advice(kind, unit.bridge, &crate_name));
         notes.extend(regexp_costs(&root, &exports));

@@ -2115,6 +2115,107 @@ pub fn scan_risks(lang: Lang, source: &str, facts: &mut crate::ts::scan::FileFac
     }
 }
 
+pub const LOGS_THROUGH_LOGGING: &str = "logs through `logging`: the port's log lines won't reach \
+     Python's logging handlers unless you forward them";
+
+pub const PYTHON_WARNS: &str = "calls `warnings.warn`: the port issues no warning, and a project \
+     running with `-W error` (or a warnings filter set to \"error\") turns this warning into an \
+     exception, so behavior can differ";
+
+pub const NODE_EMITS_WARNING: &str = "calls `process.emitWarning`: the port emits no warning, so \
+     `process.on('warning')` listeners never see it, and under `--throw-deprecation` a \
+     `DeprecationWarning` is thrown as an uncaught exception, so behavior can differ";
+
+const PYTHON_LOG_METHODS: &[&str] = &[
+    "debug",
+    "info",
+    "warning",
+    "warn",
+    "error",
+    "exception",
+    "critical",
+    "fatal",
+    "log",
+];
+
+pub fn port_warnings(lang: Lang, code: &str, loggers: &[String]) -> Vec<String> {
+    let code = blank(lang, code);
+    let calls = |needle: &str| find_all(lang, &code, needle).next().is_some();
+    let mut out = Vec::new();
+    match lang {
+        Lang::Python => {
+            if calls("warnings.warn(") || calls("warnings.warn_explicit(") {
+                out.push(PYTHON_WARNS.to_string());
+            }
+            if python_logs(&code, loggers) {
+                out.push(LOGS_THROUGH_LOGGING.to_string());
+            }
+        }
+        Lang::Ts if calls("process.emitWarning(") => out.push(NODE_EMITS_WARNING.to_string()),
+        _ => {}
+    }
+    out
+}
+
+fn python_logs(code: &str, loggers: &[String]) -> bool {
+    let lang = Lang::Python;
+    let method_call = |rest: &str| {
+        rest.strip_prefix('.').is_some_and(|rest| {
+            PYTHON_LOG_METHODS
+                .iter()
+                .any(|m| rest.strip_prefix(m).and_then(call_args).is_some())
+        })
+    };
+    let get_logger = ["logging.getLogger(", "getLogger("];
+    let chained = get_logger.iter().any(|needle| {
+        find_all(lang, code, needle).any(|at| {
+            let call = call_text(code, at);
+            method_call(code[at + call.len()..].trim_start_matches([' ', '\t']))
+        })
+    });
+    let mut names: Vec<String> = loggers.to_vec();
+    names.extend(python_logger_names(code));
+    chained
+        || std::iter::once("logging".to_string())
+            .chain(names)
+            .any(|name| {
+                PYTHON_LOG_METHODS.iter().any(|m| {
+                    find_all(lang, code, &format!("{name}.{m}("))
+                        .next()
+                        .is_some()
+                })
+            })
+}
+
+pub fn python_logger_names(code: &str) -> Vec<String> {
+    let code = blank(Lang::Python, code);
+    let mut names = Vec::new();
+    for needle in ["logging.getLogger(", "getLogger("] {
+        for at in find_all(Lang::Python, &code, needle) {
+            let before = code[..at].trim_end_matches([' ', '\t']);
+            let Some(target) = before.strip_suffix('=') else {
+                continue;
+            };
+            if target.ends_with(['=', '!', '<', '>', ':']) {
+                continue;
+            }
+            let statement = &target[target.rfind(['\n', ';']).map_or(0, |i| i + 1)..];
+            let name = statement
+                .split_once(':')
+                .map_or(statement, |(name, _)| name)
+                .trim();
+            if !name.is_empty()
+                && name.chars().all(is_ident)
+                && !name.starts_with(|c: char| c.is_ascii_digit())
+                && !names.iter().any(|n| n == name)
+            {
+                names.push(name.to_string());
+            }
+        }
+    }
+    names
+}
+
 /// The untyped parameter that the body calls (`plugin(1)`): a function value, which a Rust port
 /// can neither take nor call. Judged from the text, so only a call of the bare name counts.
 pub fn called_param(lang: Lang, untyped: &[&str], code: &str) -> Option<String> {
@@ -4802,6 +4903,139 @@ end
                 "def f(helper):\n    return helper.datetime.datetime.now() + helper.datetime.date.today()"
             ),
             None
+        );
+    }
+
+    #[test]
+    fn logging_calls_are_ported_with_a_warning() {
+        let logs = vec![LOGS_THROUGH_LOGGING.to_string()];
+        for code in [
+            "def parse_config(text):\n    logging.info('parsing %s', text)\n    return text\n",
+            "def f(x):\n    logging.debug('x')\n    logging.exception('y')\n    return x\n",
+            "def f(x):\n    logging.log(logging.INFO, 'x')\n    return x\n",
+            "def f(x):\n    logging.getLogger(__name__).warning('x')\n    return x\n",
+            "def f(x):\n    log = logging.getLogger(__name__)\n    log.error('x')\n    return x\n",
+            "def f(x):\n    lg: logging.Logger = getLogger('a')\n    lg.critical('x')\n    return x\n",
+        ] {
+            assert_eq!(function_reason(Lang::Python, &["x"], code), None, "{code}");
+            assert_eq!(port_warnings(Lang::Python, code, &[]), logs, "{code}");
+        }
+    }
+
+    #[test]
+    fn a_module_logger_is_a_logging_call() {
+        let code = "def via_logger(n):\n    logger.debug('n=%d', n)\n    return n * 2\n";
+        assert_eq!(function_reason(Lang::Python, &["n"], code), None);
+        assert_eq!(
+            port_warnings(Lang::Python, code, &["logger".to_string()]),
+            [LOGS_THROUGH_LOGGING]
+        );
+        assert!(port_warnings(Lang::Python, code, &[]).is_empty());
+        assert!(port_warnings(Lang::Python, code, &["log".to_string()]).is_empty());
+    }
+
+    #[test]
+    fn logger_names_come_from_get_logger_assignments() {
+        assert_eq!(
+            python_logger_names(
+                "logger = logging.getLogger(__name__)\n_log: Logger = getLogger('x')\n\
+                 self.audit = logging.getLogger('a')\nif x == logging.getLogger('b'): pass\n\
+                 # mine = logging.getLogger('c')\n"
+            ),
+            ["logger", "_log"]
+        );
+    }
+
+    #[test]
+    fn mentions_of_logging_are_not_calls() {
+        for code in [
+            "def f(x):\n    # logging.info('x')\n    return x\n",
+            "def f(x):\n    return 'logging.info(x)'\n",
+            "def f(x):\n    return self.logging.info(x)\n",
+            "def f(x):\n    return logging.INFO\n",
+            "def f(x):\n    return my_logging.info(x)\n",
+        ] {
+            assert!(port_warnings(Lang::Python, code, &[]).is_empty(), "{code}");
+        }
+    }
+
+    #[test]
+    fn warnings_warn_is_ported_with_a_stronger_warning() {
+        let code =
+            "def deprecated(n):\n    warnings.warn('old', DeprecationWarning)\n    return n\n";
+        assert_eq!(function_reason(Lang::Python, &["n"], code), None);
+        let found = port_warnings(Lang::Python, code, &[]);
+        assert_eq!(found, [PYTHON_WARNS]);
+        assert!(found[0].contains("-W error") && found[0].contains("exception"));
+        let both = "def f(n):\n    warnings.warn('old')\n    logging.info('n')\n    return n\n";
+        assert_eq!(
+            port_warnings(Lang::Python, both, &[]),
+            [PYTHON_WARNS, LOGS_THROUGH_LOGGING]
+        );
+    }
+
+    #[test]
+    fn process_emit_warning_is_ported_with_a_warning() {
+        let code = "function old(a: number): number {\n  process.emitWarning('old', 'DeprecationWarning');\n  return a;\n}";
+        assert_eq!(function_reason(Lang::Ts, &["a"], code), None);
+        let found = port_warnings(Lang::Ts, code, &[]);
+        assert_eq!(found, [NODE_EMITS_WARNING]);
+        assert!(found[0].contains("--throw-deprecation"));
+        assert!(
+            port_warnings(
+                Lang::Ts,
+                "function f() { return x.process.emitWarning('a') }",
+                &[]
+            )
+            .is_empty()
+        );
+        assert!(
+            port_warnings(
+                Lang::Python,
+                "def f():\n    process.emitWarning('a')\n",
+                &[]
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn logging_does_not_hide_a_real_effect() {
+        for (code, effect) in [
+            (
+                "def f(x):\n    logging.info('x')\n    sys.stderr.write(x)\n    return x\n",
+                "prints (`sys.stderr.write`)",
+            ),
+            (
+                "def f(x):\n    logger.info('x')\n    print(x, file=sys.stderr)\n    return x\n",
+                "prints (`print`)",
+            ),
+            (
+                "def f(x):\n    logger.info('x')\n    return os.environ['HOME'] + x\n",
+                "reads the environment (`os.environ`)",
+            ),
+            (
+                "def f(x):\n    global seen\n    warnings.warn('x')\n    return x\n",
+                "uses state outside its arguments (`global`)",
+            ),
+        ] {
+            let why = function_reason(Lang::Python, &["x"], code);
+            assert!(
+                why.as_deref().is_some_and(|w| w.starts_with(effect)),
+                "{code}: {why:?}"
+            );
+        }
+        let ts = "function f(x: string): string {\n  process.emitWarning('x');\n  console.error(x);\n  return x;\n}";
+        assert!(
+            function_reason(Lang::Ts, &["x"], ts)
+                .as_deref()
+                .is_some_and(|w| w.starts_with("prints (`console.error`)"))
+        );
+        let env = "function f(x: string): string {\n  process.emitWarning('x');\n  return process.env.HOME + x;\n}";
+        assert!(
+            function_reason(Lang::Ts, &["x"], env)
+                .as_deref()
+                .is_some_and(|w| w.starts_with("reads the environment"))
         );
     }
 }

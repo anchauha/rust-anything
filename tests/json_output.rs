@@ -411,3 +411,125 @@ fn cases_summarizes_a_recording_per_function() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn analyze_json_warns_about_a_ported_function_that_logs_or_warns() {
+    let repo =
+        std::env::temp_dir().join(format!("rust-anything-json-logging-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&repo);
+    std::fs::create_dir_all(repo.join("py/pkg")).unwrap();
+    std::fs::create_dir_all(repo.join("ts/src")).unwrap();
+    std::fs::write(
+        repo.join("py/pkg/conf.py"),
+        "import logging\nimport os\nimport warnings\n\n\
+         logger = logging.getLogger(__name__)\n\n\n\
+         def parse_config(text: str) -> dict:\n    logging.info('parsing %s', text)\n    return {'k': text}\n\n\n\
+         def via_logger(n: int) -> int:\n    logger.debug('n=%d', n)\n    return n * 2\n\n\n\
+         def deprecated(n: int) -> int:\n    warnings.warn('old', DeprecationWarning)\n    return n - 1\n\n\n\
+         def logs_and_reads_env(n: int) -> str:\n    logger.info('n')\n    return os.environ['HOME']\n\n\n\
+         def plain(n: int) -> int:\n    return n\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.join("ts/package.json"),
+        r#"{"name":"warns","version":"1.0.0","type":"module"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        repo.join("ts/src/sum.ts"),
+        "export function deprecatedSum(a: number, b: number): number {\n  \
+         process.emitWarning('deprecatedSum is deprecated', 'DeprecationWarning');\n  return a + b;\n}\n\n\
+         export function plain(n: number): number {\n  return n;\n}\n",
+    )
+    .unwrap();
+    let notes = |dir: &str| -> Vec<String> {
+        let out = run(&["analyze", "--json"], Some(&repo.join(dir)));
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        json(&out)["units"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|u| u["notes"].as_array().unwrap().clone())
+            .map(|n| n.as_str().unwrap().to_string())
+            .collect()
+    };
+    let py = notes("py");
+    let about = |notes: &[String], name: &str| -> Vec<String> {
+        notes
+            .iter()
+            .filter(|n| n.starts_with(&format!("`{name}` ")))
+            .cloned()
+            .collect()
+    };
+    for name in ["parse_config", "via_logger"] {
+        assert_eq!(
+            about(&py, name),
+            [format!(
+                "`{name}` logs through `logging`: the port's log lines won't reach Python's \
+                 logging handlers unless you forward them."
+            )],
+            "{py:?}"
+        );
+    }
+    let deprecated = about(&py, "deprecated");
+    assert_eq!(deprecated.len(), 1, "{py:?}");
+    assert!(deprecated[0].contains("`warnings.warn`") && deprecated[0].contains("`-W error`"));
+    assert!(about(&py, "logs_and_reads_env").is_empty(), "{py:?}");
+    assert!(about(&py, "plain").is_empty(), "{py:?}");
+
+    let ts = notes("ts");
+    let sum = about(&ts, "deprecatedSum");
+    assert_eq!(sum.len(), 1, "{ts:?}");
+    assert!(sum[0].contains("`process.emitWarning`") && sum[0].contains("`--throw-deprecation`"));
+    assert!(about(&ts, "plain").is_empty(), "{ts:?}");
+
+    let text = run(&["analyze"], Some(&repo.join("py")));
+    assert!(
+        String::from_utf8_lossy(&text.stdout)
+            .contains("- `parse_config` logs through `logging`: the port's log lines"),
+        "{}",
+        String::from_utf8_lossy(&text.stdout)
+    );
+
+    let py_root = repo.join("py");
+    let outcome = bridge::bridge(&bridge::Options {
+        root: &py_root,
+        unit: "pkg/conf.py",
+        kind: None,
+        out: Some(repo.join("py-rs")),
+        name: None,
+        force: false,
+        keep: Vec::new(),
+        lang: None,
+        batch: Vec::new(),
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap();
+    assert!(
+        outcome.exports.iter().any(|e| e == "via_logger"),
+        "{:?}",
+        outcome.exports
+    );
+    assert!(
+        !outcome.exports.iter().any(|e| e == "logs_and_reads_env"),
+        "{:?}",
+        outcome.exports
+    );
+    assert_eq!(
+        about(&outcome.notes, "via_logger").len(),
+        1,
+        "{:?}",
+        outcome.notes
+    );
+    assert!(
+        about(&outcome.notes, "plain").is_empty(),
+        "{:?}",
+        outcome.notes
+    );
+    let _ = std::fs::remove_dir_all(&repo);
+}

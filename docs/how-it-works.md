@@ -729,6 +729,15 @@ usually lives outside the recording, so know where the edges are:
   `analyze` names the parameter and the call for each such function, and `record` lists them
   after its summary. Record real payloads with `--inputs`. TS/JS only; Python's `json.loads`
   and `base64.b64decode` are not checked yet.
+- **Logging and warnings.** A function whose only side effect is logging is ported, and nothing
+  compares its log lines. `analyze` and `bridge` name each such function in their notes: Python
+  `logging` calls (`logging.info`, a logger from `logging.getLogger`, a module-level `logger`
+  assigned from it) because the port's lines won't reach Python's logging handlers unless you
+  forward them; Python `warnings.warn` because `-W error` (or a warnings filter set to `"error"`)
+  makes it raise; TS/JS `process.emitWarning` because `process.on('warning')` listeners never see
+  the port's call and `--throw-deprecation` throws a `DeprecationWarning`. A function that also
+  prints to standard error (`console.warn`, `print(..., file=sys.stderr)`), reads the environment
+  or uses global state still stays in the original, for that reason.
 - **An original that moved on.** `record` saves a fingerprint of the unit's files
   (`recorded-from.json`); when the original changes later, `diff` reports a stale recording (and
   exits 1, even when every case matches) and `gate` fails until you record again, instead of

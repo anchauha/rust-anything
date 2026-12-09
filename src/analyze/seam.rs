@@ -17,6 +17,7 @@ pub(super) struct Def {
     pub kind: &'static str,
     pub line: u32,
     pub reason: Option<String>,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]

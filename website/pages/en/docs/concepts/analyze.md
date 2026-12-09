@@ -29,6 +29,8 @@ rust-anything analyze <repo> --whole-app       # plus entry points, shape, depen
 
 `analyze` lists units, the port order, risks with `file:line`, the bridge per unit, how well each dependency maps to a crate, and `start_here`: the best first ports. `--whole-app` adds the app's shape (CLI, server or library) and entry points, every dependency (imported or declared) with its crate, pieces (units that import each other move together) and numbered decisions with a recommended answer. See [Port a whole app](/docs/whole-apps/overview).
 
+A function whose only side effect is logging is still ported, and its unit's notes (`notes` in `--json`, also in the MCP `analyze` result and in `bridge`'s notes) warn about it by name. A Python function that logs through `logging` (`logging.info(...)` and the other level calls, or a logger from `logging.getLogger(...)`, including a module-level `logger = logging.getLogger(__name__)`) gets: "`parse_config` logs through `logging`: the port's log lines won't reach Python's logging handlers unless you forward them." A Python `warnings.warn(...)` gets a stronger note, since a project running with `-W error` (or a warnings filter set to `"error"`) turns the warning into an exception. A TS/JS `process.emitWarning(...)` gets the same kind of note: `process.on('warning')` listeners never see the port's call, and under `--throw-deprecation` a `DeprecationWarning` is thrown as an uncaught exception. Anything else such a function does that the recording cannot see (printing to standard error, `console.warn`, reading the environment, global state) still keeps it in the original, as before.
+
 <!-- include: docs/how-it-works.md#what-analyze-looks-at -->
 
 ## Crates for dependencies

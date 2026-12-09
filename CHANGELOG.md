@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `analyze` and `bridge` warn about a ported function that logs or warns. A function whose only side
+  effect is Python `logging` (including a module-level `logger = logging.getLogger(__name__)`),
+  Python `warnings.warn` or TS/JS `process.emitWarning` is still ported, and its unit's notes now
+  name it: "`parse_config` logs through `logging`: the port's log lines won't reach Python's logging
+  handlers unless you forward them." The `warnings.warn` note says that `-W error` (or a warnings
+  filter set to "error") turns the warning into an exception, and the `process.emitWarning` note that
+  `--throw-deprecation` throws a `DeprecationWarning`. The notes are in `analyze --json`, the MCP
+  `analyze` result and `bridge`'s notes. Printing to standard error, reading the environment and the
+  other reasons a function stays in the original are unchanged.
 - `gate` runs [Anneal](https://github.com/google/anneal) on a crate that keeps `unsafe` (#2000).
   When `cargo anneal` is installed, the machine is x86-64 Linux and the crate has
   `anneal/request.json` with its spec and proof, an `anneal` line after `unsafe` says `verified`,
