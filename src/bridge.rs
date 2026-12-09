@@ -1376,10 +1376,16 @@ fn is_string_literal(ts: &str) -> bool {
 }
 
 /// `3`, `-1`: a whole-number literal type, as a Python `Literal[3]` gives. Only below 2^53, the
-/// numbers `record` can write exactly.
+/// numbers `record` can write exactly, and not `-0`, which is not an integer in JS.
 fn is_int_literal(ts: &str) -> bool {
-    let digits = ts.trim().strip_prefix('-').unwrap_or(ts.trim());
-    digits.bytes().all(|b| b.is_ascii_digit()) && digits.parse::<u64>().is_ok_and(|n| n < 1 << 53)
+    let (negative, digits) = match ts.trim().strip_prefix('-') {
+        Some(digits) => (true, digits),
+        None => (false, ts.trim()),
+    };
+    digits.bytes().all(|b| b.is_ascii_digit())
+        && digits
+            .parse::<u64>()
+            .is_ok_and(|n| n < 1 << 53 && !(negative && n == 0))
 }
 
 fn balanced(ts: &str) -> bool {
@@ -4514,6 +4520,7 @@ mod tests {
         assert_eq!(RType::from_ts("1.5 | 2").rust(), "serde_json::Value");
         assert_eq!(RType::from_ts("(3 | 4)[]").rust(), "Vec<i64>");
         assert_eq!(RType::from_ts("9007199254740991").rust(), "i64");
+        assert_eq!(RType::from_ts("0 | -0").rust(), "serde_json::Value");
         assert_eq!(
             RType::from_ts("9007199254740992").rust(),
             "serde_json::Value"

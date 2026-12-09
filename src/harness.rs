@@ -3636,8 +3636,13 @@ pub(crate) fn shaped(s: &Shape, types: &[LocalType], rng: &mut Rng, depth: usize
         Shape::Null => Value::Null,
         Shape::Undefined => json!({ "$undefined": true }),
         Shape::LitStr(text) => Value::String(text.clone()),
-        // A whole number is written as one (`1`, not `1.0`), so Python receives an `int`.
-        Shape::LitNum(n) if n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0 => {
+        // A whole number is written as one (`1`, not `1.0`), so Python receives an `int`; `-0`
+        // stays a float.
+        Shape::LitNum(n)
+            if n.fract() == 0.0
+                && n.abs() < 9_007_199_254_740_992.0
+                && !(*n == 0.0 && n.is_sign_negative()) =>
+        {
             json!(*n as i64)
         }
         Shape::LitNum(n) => json!(n),
@@ -6075,6 +6080,8 @@ assert(enc(o).count === 1 && reads === 4, 'answers still read getters')
         assert!(!cases.iter().any(|a| a[0].is_f64()), "{cases:?}");
         let cases = generate(&f(&[("flag", "true")]), 30, &[]);
         assert!(cases.contains(&json!([true])));
+        let zero = shaped(&Shape::LitNum(-0.0), &[], &mut Rng::new(1), 0);
+        assert!(zero.as_f64().is_some_and(f64::is_sign_negative), "{zero}");
         let cases = generate(&f(&[("levels", "(3 | 4)[]")]), 30, &[]);
         let items: Vec<&Value> = cases
             .iter()
