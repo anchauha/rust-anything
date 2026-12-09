@@ -291,10 +291,9 @@ fn generate(
             };
             let mut parts = Vec::new();
             for (value, (ty, _)) in args.iter().zip(&types) {
-                let unwrap = manifest.language == Lang::Ts
-                    && !api.uses_json_value
-                    && !crate::codegen::mentions_json_value(ty);
-                match crate::batch_check::rust_expr_with(value, ty, unwrap, &mut serde_here) {
+                let escapes =
+                    crate::batch_check::escapes_for(manifest.language, api.uses_json_value, ty);
+                match crate::batch_check::rust_expr_with(value, ty, escapes, &mut serde_here) {
                     Some((expr, _)) => parts.push(expr),
                     None => {
                         written = false;

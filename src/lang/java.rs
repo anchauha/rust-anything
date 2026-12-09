@@ -32,33 +32,95 @@ pub(crate) const SKIP_DIRS: &[&str] = &[
 // ---- discovery -------------------------------------------------------------------------------
 
 /// `groupId:artifactId` of each `<dependency>` in a pom, or `group:name` of Gradle coordinates.
+fn local_tag_name(s: &str) -> &str {
+    s.rsplit_once(':').map_or(s, |(_, name)| name)
+}
+
+fn is_project_dep(stack: &[&str]) -> bool {
+    matches!(
+        stack,
+        ["project", "dependencies", "dependency"] | ["dependencies", "dependency"]
+    )
+}
+
+fn parse_pom(text: &str) -> (Option<String>, Vec<String>, Vec<String>) {
+    let pom = syntax::without_xml_comments(super::without_bom(text));
+    let (mut deps, mut dev) = (Vec::new(), Vec::new());
+    let mut project_artifact = None;
+    let mut stack: Vec<&str> = Vec::new();
+    let (mut group, mut artifact, mut scope) = (String::new(), String::new(), String::new());
+    let mut pos = 0;
+
+    while let Some(rel_lt) = pom[pos..].find('<') {
+        let lt = pos + rel_lt;
+        let body = pom[pos..lt].trim();
+        if !body.is_empty() {
+            if project_artifact.is_none()
+                && matches!(stack.as_slice(), ["project", "artifactId"] | ["artifactId"])
+            {
+                project_artifact = Some(body.to_string());
+            } else if stack.len() >= 2 && is_project_dep(&stack[..stack.len() - 1]) {
+                match stack.last().copied() {
+                    Some("groupId") => group = body.to_string(),
+                    Some("artifactId") => artifact = body.to_string(),
+                    Some("scope") => scope = body.to_string(),
+                    _ => {}
+                }
+            }
+        }
+        if pom[lt..].starts_with("<![CDATA[") {
+            let Some(end) = pom[lt + 9..].find("]]>") else {
+                break;
+            };
+            pos = lt + 9 + end + 3;
+            continue;
+        }
+        let Some(rel_gt) = pom[lt + 1..].find('>') else {
+            break;
+        };
+        pos = lt + 1 + rel_gt + 1;
+        let tag = pom[lt + 1..lt + 1 + rel_gt].trim();
+        if tag.starts_with(['?', '!']) {
+            continue;
+        }
+        if let Some(close) = tag.strip_prefix('/') {
+            let name = local_tag_name(close.trim());
+            if name == "dependency" && is_project_dep(&stack) {
+                if !group.is_empty() && !artifact.is_empty() {
+                    let dep = format!("{group}:{artifact}");
+                    if scope == "test" {
+                        dev.push(dep);
+                    } else {
+                        deps.push(dep);
+                    }
+                }
+                group.clear();
+                artifact.clear();
+                scope.clear();
+            }
+            if let Some(idx) = stack.iter().rposition(|t| *t == name) {
+                stack.truncate(idx);
+            }
+        } else if !tag.ends_with('/') {
+            let name = local_tag_name(tag.split(char::is_whitespace).next().unwrap_or(""));
+            if !name.is_empty() {
+                stack.push(name);
+                if is_project_dep(&stack) {
+                    group.clear();
+                    artifact.clear();
+                    scope.clear();
+                }
+            }
+        }
+    }
+    (project_artifact, deps, dev)
+}
+
 /// Comments do not count: a commented-out `<dependency>` or `implementation("a:b:1")` is not one
 /// the project declares.
 pub(crate) fn dependencies(text: &str) -> (Vec<String>, Vec<String>) {
-    let (mut deps, mut dev) = (Vec::new(), Vec::new());
-    let pom = syntax::without_xml_comments(text);
-    for block in pom.split("<dependency>").skip(1) {
-        let block = block.split("</dependency>").next().unwrap_or("");
-        let tag = |t: &str| {
-            block
-                .split(&format!("<{t}>"))
-                .nth(1)
-                .and_then(|r| r.split(&format!("</{t}>")).next())
-                .map(str::trim)
-                .unwrap_or("")
-                .to_string()
-        };
-        let (group, artifact) = (tag("groupId"), tag("artifactId"));
-        if group.is_empty() || artifact.is_empty() {
-            continue;
-        }
-        let name = format!("{group}:{artifact}");
-        if tag("scope") == "test" {
-            dev.push(name);
-        } else {
-            deps.push(name);
-        }
-    }
+    let text = super::without_bom(text);
+    let (_, mut deps, mut dev) = parse_pom(text);
     static GRADLE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let gradle = GRADLE.get_or_init(|| {
         regex::Regex::new(
@@ -101,12 +163,12 @@ pub fn discover(root: &Path) -> Result<Workspace> {
             .map_or(String::new(), |(d, _)| d.to_string());
         if matches!(name, "pom.xml" | "build.gradle" | "build.gradle.kts") {
             let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
-            let (deps, dev) = dependencies(&text);
-            let artifact = text
-                .split("<artifactId>")
-                .nth(1)
-                .and_then(|r| r.split("</artifactId>").next())
-                .map(str::to_string);
+            let (artifact, deps, dev) = if name == "pom.xml" {
+                parse_pom(&text)
+            } else {
+                let (deps, dev) = dependencies(&text);
+                (None, deps, dev)
+            };
             packages.push(Package {
                 name: artifact.unwrap_or_else(|| {
                     if dir.is_empty() {
@@ -340,7 +402,31 @@ pub fn scan(source: &str) -> FileFacts {
     facts
 }
 
-pub fn resolve(spec: &str, index: &HashMap<&str, usize>, ws: &Workspace) -> super::Resolution {
+/// The first file (by path) of every folder, worked out once for a run: without it every
+/// `import a.b.*` and every import that names no file scans every path of the workspace.
+pub struct DirIndex<'a>(HashMap<&'a str, (&'a str, usize)>);
+
+impl<'a> DirIndex<'a> {
+    pub fn new(index: &HashMap<&'a str, usize>) -> Self {
+        let mut first: HashMap<&str, (&str, usize)> = HashMap::new();
+        for (&f, &i) in index {
+            if let Some((d, _)) = f.rsplit_once('/') {
+                let slot = first.entry(d).or_insert((f, i));
+                if f < slot.0 {
+                    *slot = (f, i);
+                }
+            }
+        }
+        Self(first)
+    }
+}
+
+pub fn resolve(
+    spec: &str,
+    index: &HashMap<&str, usize>,
+    ws: &Workspace,
+    dirs: &DirIndex,
+) -> super::Resolution {
     let first = spec.split('.').next().unwrap_or("");
     if matches!(first, "java" | "javax" | "jdk" | "sun") || spec.starts_with("com.sun.") {
         return super::Resolution::Stdlib;
@@ -353,12 +439,8 @@ pub fn resolve(spec: &str, index: &HashMap<&str, usize>, ws: &Workspace) -> supe
             return super::Resolution::File(*i);
         }
         let dir = join(&p.src_root, &path);
-        if let Some((_, i)) = index
-            .iter()
-            .filter(|(f, _)| f.rsplit_once('/').is_some_and(|(d, _)| d == dir))
-            .min_by_key(|(f, _)| **f)
-        {
-            return super::Resolution::File(*i);
+        if let Some(&(_, i)) = dirs.0.get(dir.as_str()) {
+            return super::Resolution::File(i);
         }
     }
     // The table's Java rows are keyed by import prefix (`com.google.common` for Guava), so the
@@ -946,6 +1028,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_wildcard_import_resolves_to_the_first_file_of_the_folder_by_path() {
+        let ws = Workspace {
+            packages: vec![Package {
+                name: "app".into(),
+                dir: String::new(),
+                src_root: "src".into(),
+                deps: Vec::new(),
+                dev_deps: Vec::new(),
+                namespaces: Vec::new(),
+            }],
+            files: Vec::new(),
+        };
+        let paths = [
+            "src/a/b/Zed.java",
+            "src/a/b/Alpha.java",
+            "src/a/b/c/Deep.java",
+            "src/a/Top.java",
+        ];
+        let index: HashMap<&str, usize> = paths.iter().enumerate().map(|(i, p)| (*p, i)).collect();
+        let dirs = DirIndex::new(&index);
+        let file = |spec: &str| match resolve(spec, &index, &ws, &dirs) {
+            super::super::Resolution::File(i) => Some(paths[i]),
+            _ => None,
+        };
+        assert_eq!(file("a.b.*"), Some("src/a/b/Alpha.java"));
+        assert_eq!(file("a.b.Zed"), Some("src/a/b/Zed.java"));
+        // `import a.b.Zed.helper` names a member, not a file or a folder.
+        assert_eq!(file("a.b.Zed.helper"), None);
+        assert_eq!(file("a.*"), Some("src/a/Top.java"));
+        assert_eq!(file("x.y.*"), None);
+    }
+
+    #[test]
     fn a_c_style_array_parameter_keeps_its_dimensions() {
         // `int values[]` is `int[] values`: tree-sitter keeps the brackets in a `dimensions` child,
         // which used to be dropped, so the parameter came out as a plain `int`.
@@ -1495,5 +1610,75 @@ public class Totals {
         let src = "public class C {}\n";
         let tree = syntax::parse(&language(), src).unwrap();
         assert_eq!(package_name_in(tree.root_node(), src), None);
+    }
+
+    #[test]
+    fn reads_project_scope_artifact_and_dependencies_from_pom() {
+        let root = std::env::temp_dir().join(format!("ra-pom-scope-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("pom.xml"),
+            "<project>\n\
+               <parent>\n\
+                 <groupId>org.example</groupId>\n\
+                 <artifactId>big-parent</artifactId>\n\
+                 <version>1.0.0</version>\n\
+               </parent>\n\
+               <artifactId>my-service</artifactId>\n\
+               <dependencyManagement>\n\
+                 <dependencies>\n\
+                   <dependency>\n\
+                     <groupId>com.google.guava</groupId>\n\
+                     <artifactId>guava</artifactId>\n\
+                   </dependency>\n\
+                 </dependencies>\n\
+               </dependencyManagement>\n\
+               <dependencies>\n\
+                 <dependency>\n\
+                   <groupId>org.slf4j</groupId>\n\
+                   <artifactId>slf4j-api</artifactId>\n\
+                 </dependency>\n\
+                 <dependency>\n\
+                   <groupId>junit</groupId>\n\
+                   <artifactId>junit</artifactId>\n\
+                   <scope>test</scope>\n\
+                 </dependency>\n\
+               </dependencies>\n\
+               <build>\n\
+                 <plugins>\n\
+                   <plugin>\n\
+                     <dependencies>\n\
+                       <dependency>\n\
+                         <groupId>org.apache.commons</groupId>\n\
+                         <artifactId>commons-lang3</artifactId>\n\
+                       </dependency>\n\
+                     </dependencies>\n\
+                   </plugin>\n\
+                 </plugins>\n\
+               </build>\n\
+             </project>\n",
+        )
+        .unwrap();
+        let ws = discover(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(ws.packages[0].name, "my-service");
+        assert_eq!(ws.packages[0].deps, ["org.slf4j:slf4j-api"]);
+        assert_eq!(ws.packages[0].dev_deps, ["junit:junit"]);
+
+        let (artifact, deps, dev) = parse_pom(
+            "<m:project xmlns:m=\"http://maven.apache.org/POM/4.0.0\">\n\
+               <m:artifactId>prefixed-app</m:artifactId>\n\
+               <m:dependencies>\n\
+                 <m:dependency>\n\
+                   <m:groupId>org.slf4j</m:groupId>\n\
+                   <m:artifactId>slf4j-api</m:artifactId>\n\
+                 </m:dependency>\n\
+               </m:dependencies>\n\
+             </m:project>\n",
+        );
+        assert_eq!(artifact.as_deref(), Some("prefixed-app"));
+        assert_eq!(deps, ["org.slf4j:slf4j-api"]);
+        assert!(dev.is_empty());
     }
 }

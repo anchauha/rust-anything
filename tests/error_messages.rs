@@ -606,3 +606,90 @@ fn the_csharp_driver_compares_messages_when_asked() {
     );
     assert_eq!(counts, ((2, 0), (1, 1)));
 }
+
+#[test]
+fn python_exception_messages_keep_lone_surrogates_distinct_from_literal_text() {
+    if common::python().is_none() {
+        return;
+    }
+    let root = project(
+        "pyo3-lone-surrogate",
+        &[
+            (
+                "pyproject.toml",
+                "[project]\nname = \"toy\"\nversion = \"0.1.0\"\n",
+            ),
+            (
+                "toy.py",
+                r#"def advertised(effort: str) -> str:
+    if effort == "raw":
+        raise ValueError("unsupported " + chr(0xdfff))
+    if effort == "literal":
+        raise ValueError(r"unsupported \udfff")
+    return "advertised"
+"#,
+            ),
+        ],
+    );
+    let dir = bridged(&root, "toy.py", Kind::Pyo3, "toy-surrogate-pyo3-rs");
+    let inputs = root.join("inputs.jsonl");
+    std::fs::write(
+        &inputs,
+        "{\"fn\":\"advertised\",\"args\":[\"literal\"]}\n{\"fn\":\"advertised\",\"args\":[\"raw\"]}\n",
+    )
+    .unwrap();
+
+    let encoded = r#"{"$error":{"type":"ValueError","message":{"$utf16":[117,110,115,117,112,112,111,114,116,101,100,32,57343]}}}"#;
+    let body = format!(
+        r#"match effort.as_str() {{
+            "literal" => Err(r"ValueError: unsupported \udfff".into()),
+            "raw" => Err({encoded:?}.into()),
+            _ => Ok("advertised".into()),
+        }}"#
+    );
+    port_with(
+        &dir,
+        "unimplemented!(\"port `advertised` from toy.py\")",
+        &body,
+    );
+    record(&dir, &inputs, &["--messages"]);
+
+    let recorded = std::fs::read_to_string(dir.join(harness::CASES)).unwrap();
+    let lines: Vec<serde_json::Value> = recorded
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(lines.len(), 2, "{recorded}");
+    assert!(lines[0]["error"].is_string(), "{recorded}");
+    assert_eq!(
+        lines[1]["error"],
+        serde_json::json!({
+            "$error": {
+                "type": "ValueError",
+                "message": {"$utf16": [117, 110, 115, 117, 112, 112, 111, 114, 116, 101, 100, 32, 57343]}
+            }
+        }),
+        "{recorded}"
+    );
+
+    let (report, _) = diff(&dir);
+    assert_eq!(
+        (report["passed"].as_u64(), report["failed"].as_u64()),
+        (Some(2), Some(0)),
+        "{report:#}"
+    );
+
+    let wrong = r#"match effort.as_str() {
+        "literal" => Err(r"ValueError: unsupported \udfff".into()),
+        "raw" => Err(r"ValueError: unsupported \udfff".into()),
+        _ => Ok("advertised".into()),
+    }"#;
+    port_with(&dir, &body, wrong);
+    let (report, _) = diff(&dir);
+    assert_eq!(
+        (report["passed"].as_u64(), report["failed"].as_u64()),
+        (Some(1), Some(1)),
+        "{report:#}"
+    );
+}

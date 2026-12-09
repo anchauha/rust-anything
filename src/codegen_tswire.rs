@@ -135,7 +135,8 @@ fn js_enc(x: &str, t: &Ty, d: usize) -> String {
             js_enc(&format!("v{d}"), item, d + 1)
         ),
         Ty::Map16(value) => format!(
-            "if ({x} === null || typeof {x} !== 'object' || Array.isArray({x})) return false\n{{\nconst k{d} = Object.keys({x})\nwU8(1)\nwU32(k{d}.length)\nfor (const key{d} of k{d}) {{\nwStr(key{d})\nconst v{d} = {x}[key{d}]\n{}}}\n}}\n",
+            "{}{{\nconst k{d} = Object.keys({x})\nwU8(1)\nwU32(k{d}.length)\nfor (const key{d} of k{d}) {{\nwStr(key{d})\nconst v{d} = {x}[key{d}]\n{}}}\n}}\n",
+            plain_object_guard(x),
             js_enc(&format!("v{d}"), value, d + 1)
         ),
         Ty::Obj(fields) => {
@@ -175,13 +176,20 @@ fn js_enc(x: &str, t: &Ty, d: usize) -> String {
                 );
             }
             format!(
-                "if ({x} === null || typeof {x} !== 'object' || Array.isArray({x})) return false\n{{\n\
+                "{}{{\n\
                  const at{d} = at\nwU8(0)\nlet n{d} = 0, r{d} = 0\nfor (const k{d} in {x}) {{\nswitch (k{d}) {{\n{cases}default: return false\n}}\n\
-                 if (++n{d} > 255) return false\n}}\nif (r{d} !== {required}) return false\niv.setUint8(at{d}, n{d})\n}}\n"
+                 if (++n{d} > 255) return false\n}}\nif (r{d} !== {required}) return false\niv.setUint8(at{d}, n{d})\n}}\n",
+                plain_object_guard(x),
             )
         }
         _ => "return false\n".into(),
     }
+}
+
+fn plain_object_guard(x: &str) -> String {
+    format!(
+        "if ({x} === null || typeof {x} !== 'object' || Array.isArray({x}) || (Object.getPrototypeOf({x}) !== Object.prototype && Object.getPrototypeOf({x}) !== null)) return false\n"
+    )
 }
 
 /// JS statements decoding a value of `t` into the variable `target`.
@@ -1072,5 +1080,35 @@ mod tests {
             shape_ty(&shape::parse("Record<string, number>"), &none, 0),
             Ty::Map16(_)
         ));
+    }
+
+    #[test]
+    fn map_and_object_encoders_reject_non_plain_objects() {
+        let map_enc = js_enc("x", &Ty::Map16(Box::new(Ty::Num)), 0);
+        assert!(
+            map_enc.contains(
+                "Object.getPrototypeOf(x) !== Object.prototype && Object.getPrototypeOf(x) !== null"
+            ),
+            "{map_enc}"
+        );
+
+        let obj_enc = js_enc(
+            "x",
+            &Ty::Obj(vec![(
+                "flag".into(),
+                Ty::OptJs {
+                    inner: Box::new(Ty::Bool),
+                    nullable: false,
+                    undefinable: true,
+                },
+            )]),
+            0,
+        );
+        assert!(
+            obj_enc.contains(
+                "Object.getPrototypeOf(x) !== Object.prototype && Object.getPrototypeOf(x) !== null"
+            ),
+            "{obj_enc}"
+        );
     }
 }

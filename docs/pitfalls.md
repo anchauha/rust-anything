@@ -302,7 +302,8 @@ holding half of it, written to JSON as `"\ud83d"`; every reader of `cases.jsonl`
 its place, which is what a port's Rust `String` can say. Read a fresh recording back with the
 crate's reader, not only count its lines. What a function prints (`stdout`) was left raw by the
 same fix and found by review: a fix for one text field of a recorded line covers every text field
-the line holds.
+the line holds. The Python recorder repeated the stdout miss, and `record` dropped the call; it now
+keeps stdout with U+FFFD as the JS recorder does (#1906).
 
 **`diff` waited for ever on a port that looped.** `record` stopped a case past its time limit, but
 `diff` ran the port with none, so a port that looped inside a regex on one of 16,256 cases hung

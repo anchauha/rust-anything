@@ -221,6 +221,112 @@ fn obligations_summaries_list_each_family_and_result_filters_one() {
 }
 
 #[test]
+fn result_pages_a_long_numeric_list_within_the_default_budget() {
+    use sha2::{Digest, Sha256};
+    let home = std::env::temp_dir().join(format!("ra-delivery-numbers-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let numbers: Vec<u64> = (0..2_000).collect();
+    let text = serde_json::to_string(&json!({ "values": numbers })).unwrap();
+    let id: String = Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let cache = if cfg!(target_os = "macos") {
+        home.join("Library").join("Caches")
+    } else {
+        home.join("cache")
+    };
+    let results = cache.join("rust-anything").join("results");
+    std::fs::create_dir_all(&results).unwrap();
+    std::fs::write(results.join(format!("{id}.json")), text).unwrap();
+    let budget = rust_anything::delivery::DEFAULT_BUDGET_BYTES;
+    let mut values = Vec::new();
+    let mut offset = 0_u64;
+    for _ in 0..10 {
+        let page = json_of(
+            cli(&home)
+                .env_remove("RUST_ANYTHING_RESULT_BUDGET_BYTES")
+                .args([
+                    "result",
+                    &id,
+                    "--pointer",
+                    "/values",
+                    "--offset",
+                    &offset.to_string(),
+                ]),
+        );
+        assert!(
+            compact(&page) <= budget,
+            "{} bytes at offset {offset}",
+            compact(&page)
+        );
+        assert_eq!(page["offset"], offset);
+        for item in page["items"].as_array().unwrap() {
+            assert_eq!(item["at"], format!("/values/{}", values.len()));
+            values.push(item["value"].clone());
+        }
+        match page["next_offset"].as_u64() {
+            Some(next) => offset = next,
+            None => break,
+        }
+    }
+    assert_eq!(Value::Array(values), json!(numbers));
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[test]
+fn result_uses_actual_budget_before_outlining_the_first_list_item() {
+    use sha2::{Digest, Sha256};
+
+    let home = std::env::temp_dir().join(format!("ra-delivery-row-budget-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let cache = if cfg!(target_os = "macos") {
+        home.join("Library").join("Caches")
+    } else {
+        home.join("cache")
+    };
+    let results = cache.join("rust-anything").join("results");
+    std::fs::create_dir_all(&results).unwrap();
+
+    let first = Value::Object((0..100).map(|i| (format!("k{i}"), json!(0))).collect());
+    let second = json!({"k": 1});
+    let large = json!({"a": "a".repeat(4096), "b": "b".repeat(4096)});
+    let bytes = serde_json::to_vec(&json!({"values": [&first, &second, &large]})).unwrap();
+    let id: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    std::fs::write(results.join(format!("{id}.json")), bytes).unwrap();
+
+    let page = |budget: usize, offset: &str| {
+        json_of(
+            cli(&home)
+                .env("RUST_ANYTHING_RESULT_BUDGET_BYTES", budget.to_string())
+                .args(["result", &id, "--pointer", "/values", "--offset", offset]),
+        )
+    };
+    let head = page(1840, "0");
+    assert!(compact(&head) <= 1840, "{} bytes", compact(&head));
+    assert_eq!(head["items"][0]["value"], first);
+    assert_eq!(head["next_offset"], 1);
+
+    let next = page(1840, "1");
+    assert_eq!(next["items"][0]["value"], second);
+    assert_eq!(next["next_offset"], 2);
+
+    let floor = page(500, "0");
+    assert_eq!(floor["items"][0]["value"], first);
+    assert_eq!(floor["next_offset"], 1);
+
+    let outlined = page(1840, "2");
+    assert!(compact(&outlined) <= 1840);
+    assert_eq!(outlined["items"][0]["outline"][0]["at"], "/values/2/a");
+    assert!(outlined["next_offset"].is_null());
+
+    std::fs::remove_dir_all(&home).unwrap();
+}
+
+#[test]
 fn a_result_that_is_gone_names_the_way_back() {
     let home = std::env::temp_dir().join(format!("ra-delivery-gone-{}", std::process::id()));
     let answers = mcp(

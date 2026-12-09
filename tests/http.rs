@@ -1397,10 +1397,13 @@ fn check_language(lang: &Lang) {
         lifted.checklist
     );
     assert!(
-        lifted
-            .checklist
-            .iter()
-            .any(|i| i.name == "replay in CI" && i.mark == lift::Mark::Warn)
+        lifted.checklist.iter().any(|i| {
+            i.name == "replay in CI"
+                && i.mark == lift::Mark::Warn
+                && i.detail.contains("--build <the binary>")
+        }),
+        "{:?}",
+        lifted.checklist
     );
     let app_dir = repo.join(front_door::APP_DIR);
     assert!(!app_dir.join("src/original.rs").exists());

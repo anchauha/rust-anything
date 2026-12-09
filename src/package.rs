@@ -473,21 +473,30 @@ pub fn original_version(manifest: &Manifest) -> Option<String> {
     let unit = root.join(manifest.unit.trim_end_matches('/'));
     match manifest.language {
         crate::lang::Lang::Python => python_version(root, &unit),
-        _ => {
-            let mut dir = unit.parent()?.to_path_buf();
-            loop {
-                let pkg = dir.join("package.json");
-                if let Ok(text) = std::fs::read_to_string(&pkg)
-                    && let Ok(value) =
-                        serde_json::from_str::<serde_json::Value>(crate::lang::without_bom(&text))
-                    && let Some(v) = value["version"].as_str()
-                {
-                    return Some(v.to_string());
-                }
-                if dir == *root || !dir.pop() || !dir.starts_with(root) {
-                    return None;
-                }
-            }
+        _ => package_json_field(root, unit.parent()?, |v| {
+            v["version"].as_str().map(str::to_string)
+        }),
+    }
+}
+
+/// What `read` takes from the nearest `package.json` that holds it, walking up from `start` to
+/// `root`.
+pub fn package_json_field(
+    root: &Path,
+    start: &Path,
+    read: impl Fn(&serde_json::Value) -> Option<String>,
+) -> Option<String> {
+    let mut dir = start.to_path_buf();
+    loop {
+        if let Ok(text) = std::fs::read_to_string(dir.join("package.json"))
+            && let Ok(value) =
+                serde_json::from_str::<serde_json::Value>(crate::lang::without_bom(&text))
+            && let Some(v) = read(&value)
+        {
+            return Some(v);
+        }
+        if dir == *root || !dir.pop() || !dir.starts_with(root) {
+            return None;
         }
     }
 }

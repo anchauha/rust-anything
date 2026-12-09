@@ -154,6 +154,17 @@ fn port_folder(entry: &DirEntry) -> bool {
 /// discovery leaves most of them to ignore rules, so a walk without those rules skips them itself.
 const NEVER: [&str; 6] = ["node_modules", "target", "vendor", ".git", "dist", "build"];
 
+/// Whether `path`, an entry of a walk of `root`, is inside a folder that never holds source. Only
+/// the part below `root` counts: no walk filters its own root, so a repository in a folder called
+/// `build` is walked, and counting the root's own name would make every file under it look
+/// skipped.
+fn never_folder(path: &Path, root: &Path) -> bool {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .components()
+        .any(|c| NEVER.contains(&c.as_os_str().to_string_lossy().as_ref()))
+}
+
 thread_local! {
     static RULES_OFF: Cell<bool> = const { Cell::new(false) };
 }
@@ -191,6 +202,7 @@ where
         .then(|| Outer::new(root))
         .flatten()
         .map(Arc::new);
+    let walk_root = root.to_path_buf();
     walk.filter_entry(move |e| {
         keep(e)
             && !bridge_crate(e)
@@ -198,7 +210,7 @@ where
             && !outer.as_ref().is_some_and(|o| o.ignores(e))
             // The walks never filter `root` itself: a repository in a folder called `build` is
             // walked.
-            && !(rules_off && NEVER.contains(&e.file_name().to_string_lossy().as_ref()))
+            && !(rules_off && never_folder(e.path(), &walk_root))
     });
     walk
 }
@@ -218,25 +230,23 @@ pub fn ignored_files(root: &Path, extensions: &[&str]) -> usize {
             .and_then(|e| e.to_str())
             .is_some_and(|e| extensions.contains(&e))
     };
+    let skipped = root.to_path_buf();
     let all = WalkBuilder::new(root)
         .standard_filters(false)
         .hidden(true)
-        .filter_entry(|e| !NEVER.contains(&e.file_name().to_string_lossy().as_ref()))
+        .filter_entry(move |e| !never_folder(e.path(), &skipped))
         .build()
         .flatten()
         .filter(|e| e.file_type().is_some_and(|t| t.is_file()) && has_ext(e.path()))
         .count();
+    let walked = root.to_path_buf();
     let kept = builder(root)
         .hidden(true)
         .require_git(false)
         .build()
         .flatten()
         .filter(|e| e.file_type().is_some_and(|t| t.is_file()) && has_ext(e.path()))
-        .filter(|e| {
-            !e.path()
-                .components()
-                .any(|c| NEVER.contains(&c.as_os_str().to_string_lossy().as_ref()))
-        })
+        .filter(move |e| !never_folder(e.path(), &walked))
         .count();
     all.saturating_sub(kept)
 }
@@ -394,6 +404,29 @@ mod tests {
             files(&tmp.join("rust/x-rs")).contains(&"java/A.java".to_string()),
             "a walk of the crate itself still sees its files"
         );
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn a_root_inside_a_folder_that_never_holds_source_ignores_nothing_extra() {
+        let tmp = std::env::temp_dir().join(format!("ra-walk-never-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        // The same folder twice: once under a name of its own, once under `build`, which is a
+        // folder the walks skip below their root. Its own name is not below its root.
+        let plain = tmp.join("plain");
+        let under_build = tmp.join("build/proj");
+        for root in [&plain, &under_build] {
+            std::fs::create_dir_all(root.join("src")).unwrap();
+            std::fs::write(root.join("src/a.ts"), "").unwrap();
+            std::fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+            std::fs::write(root.join("a.log"), "").unwrap();
+            assert_eq!(
+                ignored_files(root, &["ts", "log"]),
+                1,
+                "only the .log file is ignored, in {}",
+                root.display()
+            );
+        }
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 }

@@ -56,6 +56,8 @@ JSON cannot express `undefined`, NaN, Infinity, -0 or lone surrogates. Structure
 | `{"$num": "NaN"}` | a number JSON cannot hold (`NaN`, `Infinity`, `-0`) |
 | `{"$utf16": [...]}` | a string given as UTF-16 code units, for lone surrogates |
 
+`rust-anything cases <crate>` summarizes a recording without scripting over `cases.jsonl`: per function or class, the cases, the share that threw and the errors thrown most, with a warning for a function that throws on more than a third of at least 5 cases. `--stats` adds the kinds of value each argument took (string, integer, float, boolean, null, array and its item kinds, object, or a marker such as `$utf16`, `$bigint`, `$date`), the kinds of result, the error classes and where markers appear. `--json` prints the same as JSON, with the raw counts (`cases`, `threw`) and no share: divide `threw` by `cases`.
+
 C inputs outside a function's contract can crash the original. The C driver runs each case in a forked child and records `crash: SIGSEGV`; `diff` accepts any port behavior there, since C's is undefined.
 
 ## One run per case

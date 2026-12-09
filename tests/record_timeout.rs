@@ -19,9 +19,13 @@ fn project(name: &str, files: &[(&str, &str)]) -> PathBuf {
     root
 }
 
-/// Bridges and records `unit` with the CLI, with a one-second limit per case. Returns what
-/// `record` printed and the recorded cases.
-fn record_stuck(root: &Path, unit: &str) -> (String, Vec<serde_json::Value>) {
+/// Bridges and records `unit` with the CLI, with `args` and a one-second limit per case. Returns
+/// what `record` printed and the recorded cases.
+fn record_stuck(
+    root: &Path,
+    unit: &str,
+    args: &[&std::ffi::OsStr],
+) -> (String, Vec<serde_json::Value>) {
     let crate_dir = root.join("port");
     let bridged = common::cli()
         .arg("bridge")
@@ -35,6 +39,7 @@ fn record_stuck(root: &Path, unit: &str) -> (String, Vec<serde_json::Value>) {
     let recorded = common::cli()
         .arg("record")
         .arg(&crate_dir)
+        .args(args)
         .env("RUST_ANYTHING_CASE_TIMEOUT", "1")
         .output()
         .unwrap();
@@ -96,7 +101,7 @@ fn python_cases_that_never_return_are_left_out() {
             ),
         ],
     );
-    let recorded = record_stuck(&root, "spin.py");
+    let recorded = record_stuck(&root, "spin.py", &[]);
     std::fs::remove_dir_all(&root).unwrap();
     check(&recorded);
 }
@@ -116,7 +121,64 @@ fn node_cases_that_never_return_are_left_out() {
             ),
         ],
     );
-    let recorded = record_stuck(&root, "src/spin.ts");
+    let recorded = record_stuck(&root, "src/spin.ts", &[]);
     std::fs::remove_dir_all(&root).unwrap();
     check(&recorded);
+}
+
+#[test]
+fn node_class_cases_that_never_return_are_reported_with_their_calls() {
+    if !common::have("node") {
+        return;
+    }
+    let root = project(
+        "ts-class",
+        &[
+            ("package.json", r#"{"name":"spin","version":"0.1.0"}"#),
+            (
+                "src/spin.ts",
+                "export class Spin {\n  run(n: number): number {\n    while (n === 123456789) {}\n    return n * 2;\n  }\n}\n",
+            ),
+            (
+                "inputs.jsonl",
+                r#"{"class":"Spin","ctor":[],"calls":[{"method":"run","args":[123456789]}]}"#,
+            ),
+        ],
+    );
+    let inputs = root.join("inputs.jsonl");
+    let (printed, cases) = record_stuck(
+        &root,
+        "src/spin.ts",
+        &[
+            "--count".as_ref(),
+            "0".as_ref(),
+            "--explore-states".as_ref(),
+            "0".as_ref(),
+            "--inputs".as_ref(),
+            inputs.as_os_str(),
+        ],
+    );
+    std::fs::remove_dir_all(&root).unwrap();
+    assert!(
+        printed.contains("Left out 1 input the original ran too long on"),
+        "{printed}"
+    );
+    assert!(
+        printed
+            .lines()
+            .any(|l| l == r#"  Spin([[],[{"method":"run","args":[123456789]}]])"#),
+        "{printed}"
+    );
+    let stuck = serde_json::json!({ "method": "run", "args": [123456789] });
+    assert!(
+        cases
+            .iter()
+            .filter_map(|c| c["calls"].as_array())
+            .all(|calls| !calls.contains(&stuck)),
+        "the stuck input was recorded: {cases:?}"
+    );
+    assert!(
+        cases.iter().filter(|c| c["class"] == "Spin").count() > 5,
+        "{printed}"
+    );
 }

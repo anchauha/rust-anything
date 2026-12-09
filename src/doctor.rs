@@ -266,7 +266,7 @@ pub fn run() -> Report {
         checks.push(adb.join().expect("the adb probe panicked"));
         checks.push(build_tools.join().expect("the build-tools probe panicked"));
         checks.push(mcp.join().expect("the MCP self-test panicked"));
-        checks.push(path_check(&exe, std::env::var_os("PATH")));
+        checks.push(path_check(&exe, std::env::var_os("PATH"), Platform::HERE));
         checks.extend(sandbox.join().expect("the sandbox probe panicked"));
         checks.extend(project.join().expect("the project's Node check panicked"));
         checks.push(environment.join().expect("the environment check panicked"));
@@ -599,28 +599,58 @@ pub(crate) fn is_jvm_options_notice(line: &str) -> bool {
 }
 
 fn which(program: &str) -> Option<PathBuf> {
-    which_in(program, std::env::var_os("PATH"))
+    which_in(&std::env::var_os("PATH")?, program)
 }
 
-fn which_in(program: &str, path: Option<std::ffi::OsString>) -> Option<PathBuf> {
-    std::env::split_paths(&path?)
+/// The first file named `program` in the `path` directories; on Unix it must be executable, as
+/// a launcher would need.
+fn which_in(path: &std::ffi::OsStr, program: &str) -> Option<PathBuf> {
+    std::env::split_paths(path)
         .map(|dir| dir.join(program))
-        .find(|p| p.is_file())
+        .find(|p| p.is_file() && is_executable(p))
 }
 
-fn path_check(exe: &Path, path: Option<std::ffi::OsString>) -> Check {
+#[cfg(unix)]
+fn is_executable(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    p.metadata()
+        .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_executable(_: &Path) -> bool {
+    true
+}
+
+/// Whether `rust-anything`, which the plugin's MCP config launches from PATH, is on PATH and is
+/// this binary. Not required: the self-test above runs this very binary, which may sit outside
+/// PATH.
+fn path_check(exe: &Path, path: Option<std::ffi::OsString>, platform: Platform) -> Check {
     let program = format!("{NAME}{}", std::env::consts::EXE_SUFFIX);
+    let (install, dirs) = match platform {
+        Platform::Windows => (
+            "scoop bucket add erkamyaman https://github.com/erkamyaman/scoop-bucket, then \
+             scoop install erkamyaman/rust-anything  (or cargo install rust-anything; npm's \
+             `.cmd` shim does not start from the plugin's MCP config)",
+            "cargo's bin",
+        ),
+        _ => (
+            "npm install -g rust-anything  (or cargo install rust-anything; in a cloud \
+             environment, put it in the setup script)",
+            "cargo's bin, npm's global bin",
+        ),
+    };
     let install = format!(
-        "`cargo install {NAME}` (or `cargo install --path .` in a checkout; a cloud environment's \
-         setup script can run it), or put {} on PATH",
+        "{install}. If it is installed, put its directory ({dirs}, or {}) on the PATH the plugin \
+         runs with",
         exe.parent().map_or_else(|| quoted(exe), quoted)
     );
-    let (status, detail, fix) = match which_in(&program, path) {
+    let (status, detail, fix) = match path.and_then(|p| which_in(&p, &program)) {
         None => (
             Status::Missing,
             format!(
                 "`{NAME}` is not on PATH, so an MCP config that starts `{NAME} mcp` by name (the \
-                 Claude Code plugin's, a cloud session's) cannot start the server"
+                 Claude Code plugin's `plugin/.mcp.json`, a cloud session's) cannot start the server"
             ),
             Some(install),
         ),
@@ -1412,11 +1442,21 @@ mod tests {
         std::fs::create_dir_all(&ours).unwrap();
         std::fs::create_dir_all(&other).unwrap();
         let program = format!("{NAME}{}", std::env::consts::EXE_SUFFIX);
-        std::fs::write(ours.join(&program), "").unwrap();
-        std::fs::write(other.join(&program), "").unwrap();
+        for dir in [&ours, &other] {
+            std::fs::write(dir.join(&program), "").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(
+                    dir.join(&program),
+                    std::fs::Permissions::from_mode(0o755),
+                )
+                .unwrap();
+            }
+        }
         let exe = ours.join(&program);
         let path = |dirs: &[&Path]| Some(std::env::join_paths(dirs).unwrap());
-        let missing = path_check(&exe, path(&[&dir]));
+        let missing = path_check(&exe, path(&[&dir]), Platform::Other);
         assert_eq!(missing.status, Status::Missing, "{missing:?}");
         assert!(!missing.required);
         assert!(missing.detail.contains("is not on PATH"), "{missing:?}");
@@ -1424,11 +1464,14 @@ mod tests {
             missing.fix.as_deref().unwrap().contains("cargo install"),
             "{missing:?}"
         );
-        assert_eq!(path_check(&exe, None).status, Status::Missing);
-        let found = path_check(&exe, path(&[&dir, &ours]));
+        assert_eq!(
+            path_check(&exe, None, Platform::Other).status,
+            Status::Missing
+        );
+        let found = path_check(&exe, path(&[&dir, &ours]), Platform::Other);
         assert_eq!(found.status, Status::Ok, "{found:?}");
         assert!(found.fix.is_none());
-        let shadowed = path_check(&exe, path(&[&other, &ours]));
+        let shadowed = path_check(&exe, path(&[&other, &ours]), Platform::Other);
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(shadowed.status, Status::Warn, "{shadowed:?}");
         assert!(shadowed.detail.contains("not this binary"), "{shadowed:?}");
@@ -1802,6 +1845,48 @@ mod tests {
         let json = serde_json::to_value(&report).unwrap();
         assert_eq!(json["ok"], false);
         assert_eq!(json["checks"].as_array().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn path_check_says_how_to_install_when_missing() {
+        let exe = Path::new("/opt/ra/rust-anything");
+        let missing = path_check(exe, None, Platform::Other);
+        assert_eq!(missing.status, Status::Missing);
+        assert!(missing.detail.contains("not on PATH"));
+        assert!(missing.detail.contains("plugin/.mcp.json"), "{missing:?}");
+        let fix = missing.fix.unwrap();
+        assert!(fix.contains("npm install -g rust-anything"));
+        assert!(fix.contains("npm's global bin"), "{fix}");
+        assert!(fix.contains("/opt/ra"), "{fix}");
+    }
+
+    #[test]
+    fn path_check_does_not_suggest_npm_on_windows() {
+        let exe = Path::new("/opt/ra/rust-anything");
+        let fix = path_check(exe, None, Platform::Windows).fix.unwrap();
+        assert!(!fix.contains("npm install"), "{fix}");
+        assert!(
+            fix.contains("scoop install") && fix.contains("cargo install"),
+            "{fix}"
+        );
+        assert!(fix.contains("scoop bucket add erkamyaman"), "{fix}");
+        assert!(fix.contains("(cargo's bin"), "{fix}");
+        assert!(!fix.contains("npm's global bin"), "{fix}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn which_in_skips_a_file_that_is_not_executable() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("ra-which-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("tool");
+        std::fs::write(&file, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(which_in(dir.as_os_str(), "tool"), None);
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(which_in(dir.as_os_str(), "tool"), Some(file));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -1976,17 +1976,30 @@ pub fn add_batches(crate_dir: &Path, specs: &[String]) -> Result<Refreshed> {
 /// `add_batches`, naming the option as the caller spells it: `--batch` on the command line,
 /// `batch` for the MCP tool.
 pub fn add_batches_as(crate_dir: &Path, specs: &[String], flag: &str) -> Result<Refreshed> {
-    let path = crate_dir.join(MANIFEST);
-    let before = std::fs::read_to_string(&path).with_context(|| format!("{}", path.display()))?;
-    let mut manifest = Manifest::load(crate_dir)?;
+    let manifest = Manifest::load(crate_dir)?;
     if !specs.is_empty() {
         ensure_batch_support(manifest.language, manifest.kind, flag)?;
     }
-    for b in parse_batches(specs, flag)? {
-        if !manifest.batches.contains(&b) {
-            manifest.batches.push(b);
+    let batches = parse_batches(specs, flag)?;
+    edit_manifest_and_refresh(crate_dir, |manifest| {
+        for b in batches {
+            if !manifest.batches.contains(&b) {
+                manifest.batches.push(b);
+            }
         }
-    }
+    })
+}
+
+/// Applies `edit` to the manifest, then regenerates the bindings; if they cannot be generated
+/// the crate is left as it was.
+fn edit_manifest_and_refresh(
+    crate_dir: &Path,
+    edit: impl FnOnce(&mut Manifest),
+) -> Result<Refreshed> {
+    let path = crate_dir.join(MANIFEST);
+    let before = std::fs::read_to_string(&path).with_context(|| format!("{}", path.display()))?;
+    let mut manifest = Manifest::load(crate_dir)?;
+    edit(&mut manifest);
     if let Some(written) = manifest.root_written.clone() {
         manifest.root = written;
     }
@@ -2000,20 +2013,25 @@ pub fn add_batches_as(crate_dir: &Path, specs: &[String], flag: &str) -> Result<
         .map_err(|e| with_drop_hint(e, crate_dir, &kept, "--no-batch"))
 }
 
+/// Drops batch classes of a bridged crate, `function` (all of its batches) or `function:param`,
+/// or every batch when `specs` is empty, then regenerates its bindings (`refresh --no-batch`).
 pub fn drop_batches(crate_dir: &Path, specs: &[String]) -> Result<Refreshed> {
     drop_batches_as(crate_dir, specs, "--no-batch")
 }
 
 pub fn drop_batches_as(crate_dir: &Path, specs: &[String], flag: &str) -> Result<Refreshed> {
-    let path = crate_dir.join(MANIFEST);
-    let before = std::fs::read_to_string(&path).with_context(|| format!("{}", path.display()))?;
-    let mut manifest = Manifest::load(crate_dir)?;
+    let manifest = Manifest::load(crate_dir)?;
+    let mut kept = if specs.is_empty() {
+        Vec::new()
+    } else {
+        manifest.batches.clone()
+    };
     for spec in specs {
         let names = |b: &crate::codegen_batch::Batch| match spec.split_once(':') {
             Some((function, param)) => b.function == function.trim() && b.param == param.trim(),
             None => b.function == spec.trim(),
         };
-        if !manifest.batches.iter().any(names) {
+        if !kept.iter().any(names) {
             let listed: Vec<String> = manifest
                 .batches
                 .iter()
@@ -2028,15 +2046,44 @@ pub fn drop_batches_as(crate_dir: &Path, specs: &[String], flag: &str) -> Result
                 }
             );
         }
-        manifest.batches.retain(|b| !names(b));
+        kept.retain(|b| !names(b));
     }
-    if let Some(written) = manifest.root_written.clone() {
-        manifest.root = written;
+    let java_batch_files = |m: &Manifest| {
+        if m.kind == Kind::Ffi
+            && matches!(
+                m.language,
+                crate::lang::Lang::Java | crate::lang::Lang::Kotlin
+            )
+        {
+            crate::codegen_batch_native::java_paths(m)
+        } else {
+            Vec::new()
+        }
+    };
+    let still = java_batch_files(&Manifest {
+        batches: kept.clone(),
+        ..manifest.clone()
+    });
+    let stale: Vec<String> = java_batch_files(&manifest)
+        .into_iter()
+        .filter(|p| !still.contains(p))
+        .collect();
+    let refreshed = edit_manifest_and_refresh(crate_dir, |manifest| manifest.batches = kept)?;
+    let failed: Vec<String> = stale
+        .into_iter()
+        .filter(|path| {
+            std::fs::remove_file(crate_dir.join(path))
+                .is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound)
+        })
+        .collect();
+    if !failed.is_empty() {
+        bail!(
+            "the batches were dropped, but removing {} failed (delete {} by hand)",
+            failed.join(", "),
+            if failed.len() == 1 { "it" } else { "them" }
+        );
     }
-    write_atomic(&path, &(serde_json::to_string_pretty(&manifest)? + "\n"))?;
-    refresh_crate(crate_dir).inspect_err(|_| {
-        let _ = write_atomic(&path, &before);
-    })
+    Ok(refreshed)
 }
 
 fn with_drop_hint(

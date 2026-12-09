@@ -347,8 +347,11 @@ fn generated_go_java_python_templates_include_safety_guards() {
     .unwrap();
     assert!(
         py_lib.contains("getattr(\"modules\")")
-            && py_lib.matches("py.import(module)").count() == 1
-            && py_lib.contains("Err(_) if ORIGINAL_PACKAGES.contains(&top) => py.import(module)"),
+            && py_lib.matches("py.import(module)").count() == 2
+            && py_lib
+                .matches("Err(_) if ORIGINAL_PACKAGES.contains(&top) => py.import(module)")
+                .count()
+                == 2,
         "Python error lookup must use sys.modules and import only the original's own packages"
     );
 

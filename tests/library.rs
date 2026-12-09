@@ -393,3 +393,49 @@ fn a_c_library_lifts_to_one_pure_rust_crate() {
     assert!(State::load(&repo).unwrap().lifted);
     std::fs::remove_dir_all(&repo).unwrap();
 }
+
+#[test]
+fn a_library_replay_refuses_port_and_timeout() {
+    let repo = common::Scratch::new(std::env::temp_dir().join(format!(
+        "rust-anything-library-replay-flags-{}",
+        std::process::id()
+    )));
+    std::fs::create_dir_all(repo.join("rust/app")).unwrap();
+    std::fs::write(
+        repo.join("rust/app/rust-anything.json"),
+        "{\"schema\":\"rust-anything/front-door@1\",\"name\":\"textkit\",\"commands\":[],\"kind\":\"library\"}\n",
+    )
+    .unwrap();
+    let replay = |flags: &str| {
+        common::cli()
+            .args(["app", "replay", ".", "--json"])
+            .args(flags.split_whitespace())
+            .current_dir(&repo)
+            .output()
+            .unwrap()
+    };
+
+    let control = replay("");
+    assert!(control.status.success(), "{control:?}");
+    let outcome: serde_json::Value = serde_json::from_slice(&control.stdout).unwrap();
+    assert_eq!(outcome["total"], 0, "{outcome}");
+
+    let refusal = "textkit is a library: its cases replay through each unit's bindings, so";
+    for (flags, expected) in [
+        ("--port 9", format!("{refusal} --port does not apply")),
+        ("--timeout 1", format!("{refusal} --timeout does not apply")),
+        (
+            "--port 9 --timeout 1 --build true",
+            format!("{refusal} --build does not apply"),
+        ),
+        (
+            "--port 9 --timeout 0",
+            "--timeout must be at least 1 second".to_string(),
+        ),
+    ] {
+        let refused = replay(flags);
+        assert_eq!(refused.status.code(), Some(2), "{flags}: {refused:?}");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(stderr.contains(&expected), "{flags}: {stderr}");
+    }
+}

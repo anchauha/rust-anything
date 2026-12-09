@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-用 Rust 重写你的应用，并证明它的行为依然完全一致。
+用你的编程代理把应用移植到 Rust，并证明移植之后行为依然完全一致。免费开源，在你自己的机器上运行，不需要账号。
 </p>
 
 <p align="center">
@@ -34,11 +34,25 @@
 
 <p align="center"><sub>本译文由社区维护，可能落后于<a href="../README.md">英文 README</a>。</sub></p>
 
+> Rust Anything 里面没有翻译器。Rust 代码由你的编程代理来写。Rust Anything 记录原始代码的行为，把每一个录制的用例在移植上重放，只有每个用例都匹配，才认为移植完成。[文档](https://rustanything.ai/zh)
+
+## 为什么
+
+编程代理让重写变得便宜了。难的是重写之后那个问题：Rust 版本和原来一样吗？一样的输出、一样的错误、一样的边界情况。
+
+- **"完成"意味着行为相同，而不是"能编译"。** 只有当每一个录制的用例都匹配，并且 `cargo fmt`、`clippy`、`cargo test`、`unsafe` 检查和桩代码检查全部通过时，`gate` 才会通过。
+- **一次一个函数。** 调用方保持同样的 API，应用的其他部分原地不动，`disable` 可以切回去。
+- **整个应用也行。** 一道 Rust 前门挡在 CLI 或服务器前面，把每个请求交给 Rust 或原始代码，所以应用在每一步都能正常工作。
+- **在你的机器上运行。** 没有遥测，也不需要账号。移植计划（`analyze`）不需要模型，不消耗 token。
+- **在真实代码上验证过。** Prettier：17,224 次录制中 17,224 次逐字节一致。ESLint：10,585 次中的 10,585 次。ffmpeg 的 libavutil：226,447 次录制调用中的 226,447 次。见[实测结果](#实测结果)。
+
 ## 赞助商
 
 <p align="center">由 <a href="https://github.com/erkamyaman">erKam Yaman</a> 在 Türkiye 🇹🇷 制作<br>
 X: <a href="https://x.com/RustAnything">@RustAnything</a> · <a href="https://x.com/erkamyaman_ng">@erkamyaman_ng</a><br>
 Rust Anything 免费且开源。如果它对你的工作有帮助，你的赞助能让它持续发展。</p>
+
+<p align="center"><sub>你的安全优先：赞助商在这里获得一个 logo 和一条链接，以及社交媒体上的一次推荐。没有付费推荐，也不为第三方 AI API 转售商提供配置指南，所以这里没有任何东西会把你的代码、密钥或数据引向你没有选择的地方。</sub></p>
 
 <p align="center"><sub><b>Rust Anything 没有任何币或代币。</b>任何推销或出售此类东西的人都与本项目无关，请不要相信任何借用这个名字的可疑东西。</sub></p>
 
@@ -85,8 +99,6 @@ Rust Anything 免费且开源。如果它对你的工作有帮助，你的赞助
 
 <p align="center">以公司身份赞助，或有其他事宜？ <a href="mailto:hello@rustanything.ai">hello@rustanything.ai</a></p>
 
-<p align="center">要把代码库迁移到 Rust？我提供 Rust 迁移咨询： <a href="mailto:hello@rustanything.ai">hello@rustanything.ai</a></p>
-
 ## 快速开始
 
 把这段粘贴到你的编程代理中：
@@ -114,11 +126,36 @@ nix run github:erkamyaman/rust-anything                                # Nix
 ```
 
 > [!WARNING]
-> 录制会真正运行原始代码。请在副本上操作，并让服务器连接测试数据库。
-> `record --sandbox` 和 `app record --sandbox` 会在无网络、仓库只读、限制 CPU 的环境中运行它（macOS 上用 sandbox-exec，Linux 上用 bubblewrap；`doctor` 会检查它是否可用）。macOS 上没有内存限制，Linux 的路径也还没实际跑过（见 [STATUS.md](STATUS.md)）。
+> 录制会真正运行原始代码。请在副本上操作，并让服务器连接测试数据库。沙箱和其他安全细节见[安全与隐私](#安全与隐私)。
 
 > [!TIP]
 > **代理：**阅读 [rustanything.ai/llms.txt](https://rustanything.ai/llms.txt)，了解安装步骤、全部命令和移植流程。
+
+## 试一试
+
+安装完成后，把下面这段连同你应用中那个慢命令一起粘贴给代理：
+
+```text
+Run rust-anything go -- <slow command of this app> and finish the port until rust-anything gate passes.
+```
+
+`go` 会分析负载，挑出最热且可以移植的函数，为它建立桥接、录制它，把移植交给你的代理，最后用 `gate` 验收。想先看计划？`rust-anything analyze .` 会给出一份按优先级排序的清单，说明该移植什么、哪里风险大，不需要模型，也不消耗 token。
+
+## 实测结果
+
+下面都是别人写的真实代码，用 Rust Anything 跑出来的结果。每一行都链接到完整记录，里面写着日期、命令以及过程中失败的用例（[全部运行记录](real-world.md)）。
+
+| 项目 | 移植了什么 | 行为 | 速度 |
+|---|---|---|---|
+| [Prettier](real-world.md#prettier) | JS、TS、JSON、GraphQL、YAML、Markdown、CSS、SCSS、Less | 17,224/17,224 逐字节一致，其中 15,861 个完全在 Rust 中 | 59 个真实文件上的 CLI：3.63 秒降到 0.20 秒，**18 倍**（主要是 Node 启动开销；进程内每个文件约 7 倍） |
+| [ESLint](real-world.md#eslint) | linter 核心和 90 条规则，放在 Rust 前门后面 | 10,585/10,585 的 stdout、stderr 和退出码逐字节一致，其中 10,204 个完全在 Rust 中 | |
+| [ffmpeg libavutil](real-world.md#ffmpeg) | 10 个可移植 C 库 crate | 226,447/226,447 次录制调用 | |
+| [json-server](real-world.md#json-server) | 整个服务器，提升为一个 5.3 MB 的 Rust 二进制 | 514/514 次录制请求 | `GET /posts`，50 个连接：每秒 19.7k 升到 115.0k 次请求 |
+| [Fuse.js](real-world.md#fusejs) | 模糊搜索 | 3,414/3,414 | 50,000 个字符串：全核 **32 倍**，单核 5.3 倍 |
+| [vercel/ms](real-world.md#vercelms) | `parse`、`format` | 975/975，包括来自它自己 Jest 测试的 340 次调用 | 批量调用 `parse` 100,000 次：**18 倍** |
+| [Maskito](real-world.md#maskito) | 输入掩码（`@maskito/core`、`@maskito/kit`），并用 JS 正则引擎和本地时区与 V8 做了比对 | 16,256/16,256，另加 964 个它未被录制的输入 | 数字掩码：每次调用 **7.6 倍**；1,000 到 10,000 个数字：全核 **29 倍**，单核 9.8 到 12 倍；单次调用更慢的：电话模式（0.52 倍）和 `parseDate`（0.72 倍） |
+
+Rust 并不自动更快。一个小函数如果每次都要跨桥接调用一次，往往比 JIT 还慢，`bench` 会把这件事显示出来。所以要移植热的部分，或者批量调用。
 
 ## 工作原理
 
@@ -131,7 +168,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **怎样才算完成。** 看行为，而不是你的测试。`record` 用生成的和给定的输入运行原始代码，保存每次调用的返回值、抛出的异常和打印的输出。`gate` 通过时移植才算完成：每个录制的用例都匹配（包括错误类型），并且 fmt、clippy、`cargo test`、`unsafe` 检查、桩代码检查，以及检查录制的答案是否被直接粘贴进移植代码，全部通过。错误消息默认被忽略。`record --messages` 会让之后的每次 `diff` 和 `gate` 都比较它们。Go 和 Swift 无论有没有 `--messages` 都会比较消息，Swift 的 trap 除外。你自己的测试也会运行。
 
-**你的测试变成用例。** `record --from-tests -- npx jest`（或 `pytest`）运行原始代码自带的测试套件，并录制它对该单元的每一次调用。`--pin-clock` 在两边固定时钟和随机数，让依赖日期的代码也能匹配。
+**你的测试变成用例。** `record --from-tests -- npx jest`（或 `pytest`）运行原始代码自带的测试套件，并录制它对该单元的每一次调用。`--pin-clock` 在两边固定时钟和随机数（TS/JS 走 napi 桥接，以及 Python），让依赖日期的代码也能匹配。参数里含函数、symbol、循环引用、RegExp 或 Error 的调用，不会被 `--from-tests` 录制。
 
 <p align="center">
   <picture>
@@ -148,7 +185,7 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **原始代码还在变？** `app drift` 用录制结果重放原始代码，列出现在响应不同的地方，[GitHub Action](install.md#in-ci) 会在每次 push 时运行 `gate`。
 
-**由你做决定。** 当你纠正移植的行为时，`rules --add "<rule>"` 会保存它，之后每个代理提示都会包含它。rust-anything 写入的所有内容都在 `<repo>/rust/` 里。
+**由你做决定。** 当你纠正移植的行为时，`rules --add "<rule>"` 会保存它，之后每个代理提示都会包含它。rust-anything 写入的所有内容都在 `<repo>/rust/` 里；`enable` 会在原始代码的文件里加一个可以整块删掉的改动，`setup` 则会写好你各个代理的配置。
 
 **只看报告还是直接迁移，由你选择。** `analyze` 和 `profile` 只出报告：一份按优先级排序的移植计划，以及真实负载下哪些代码最热。它们是普通命令，所以报告不消耗 token。`go` 迁移一个单元：为最热的函数建立桥接，录制它，把移植交给你的代理，然后构建、比对并运行 `gate`，只有全部匹配时才启用。`go` 需要 `profile`，所以适用于 TS/JS、Python、Go、Ruby 和 Java；在 TS/JS 和 Python 中会就地启用单元（`disable` 可以再关掉），其他语言则在 `gate` 和 `bench` 之后停下。PowerShell 单元要手动走完 `bridge`、`record`、`diff`、`gate` 和 `enable`：`profile` 不会运行 PowerShell。
 
@@ -201,6 +238,21 @@ nix run github:erkamyaman/rust-anything                                # Nix
 | `rust-anything log <repo>` | 每一次启用或关闭，以及每个 wire、lift 和 gate 的结果，来自 `rust/audit.jsonl` |
 | `rust-anything setup` / `doctor` / `mcp` | 为代理安装、检查运行时、MCP 服务器 |
 
+## 安全与隐私
+
+录制会真正运行原始代码。请在副本上操作，并让服务器指向测试数据库。
+`record --sandbox` 和 `app record --sandbox` 会在无网络、仓库只读并限制 CPU 的环境里运行它（macOS 上用 sandbox-exec，Linux 上用 bubblewrap；`doctor` 会检查）。macOS 上没有内存限制，Linux 这条路也还没实际跑过（见 [STATUS](STATUS.md)）。
+
+rust-anything 在你自己的机器上运行。CLI、MCP 服务器和 skill 不会把你的代码、录制结果或运行结果发送到任何地方，不收集遥测，也不需要账号。会上网的只有你或你的代理主动运行的东西：Cargo、原始代码需要的包管理器，以及 `gate` 运行 `cargo deny` 或 `cargo audit` 时的 RustSec 数据库。详情见[隐私说明](privacy.md)。
+
 ## 许可证
 
 [MIT](../LICENSE-MIT) © [Erkam Yaman](https://github.com/erkamyaman)。你在自己仓库中生成的移植代码与产物均归你所有。
+
+除非你另有明确声明，否则你主动提交并希望被纳入 rust-anything 的任何贡献，均按 MIT 授权，不附加任何额外条款或条件。
+
+## 社区
+
+问题和想法请到 [Discord](https://discord.gg/FXhUEA8eBR)。Bug 和需求请提到 [issues](https://github.com/erkamyaman/rust-anything/issues)。
+
+每位贡献者都能拿到一枚徽章，以及用自己语言制作的分享卡片：[找到你的](https://github.com/erkamyaman/rust-anything/discussions/1508)。

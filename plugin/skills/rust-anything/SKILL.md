@@ -38,7 +38,7 @@ the recording's markers; `types <lang>`; `status <lang>`: what works for one lan
 
 Tools: the `rust-anything` CLI, or the same steps as MCP tools (`rust-anything mcp`): `go`,
 `profile`, `analyze`, `bridge`, `refresh`, `record`, `explore`, `build`, `diff`, `bench`, `shadow`, `gate`,
-`enable`, `disable`, `report`, `rules`, `fuzz`, `map`, `log`, `package`, `selftest` (checks that `diff` and `gate` refuse planted wrong ports; not part of a port), for a whole app `app_record`, `app_replay`, `app_front_door`, `app_wire`, `app_lift`, `app_drift`, for the obligation registry `obligations`, `obligations_check` and
+`enable`, `disable`, `report`, `rules`, `fuzz`, `map`, `log`, `cases`, `package`, `selftest` (checks that `diff` and `gate` refuse planted wrong ports; not part of a port), for a whole app `app_record`, `app_replay`, `app_front_door`, `app_wire`, `app_lift`, `app_drift`, for the obligation registry `obligations`, `obligations_check` and
 `obligations_fallbacks` (the first two only read; the third writes only with `write` or `inputs`;
 none waives, attests or binds: those are the user's decisions and have no tool, see "Rules" in
 [whole-app.md](whole-app.md)), and for a new app `new` and `spec_check`. `analyze`, `obligations`
@@ -125,6 +125,7 @@ rust-anything analyze <repo> --json            # you: schema rust-anything/analy
 ```sh
 rust-anything bridge <repo> <unit-id> --end-state <replace|bindings|scaffold>   # crate in <repo>/rust/<name>; never overwrites
 rust-anything record <crate>                   # the original's behavior on edge-case inputs -> cases.jsonl
+rust-anything cases <crate>                    # what the recording holds: kinds per parameter, share that throws
 ```
 
 - If the original has tests, record their calls too: `record <crate> --from-tests -- npx jest`

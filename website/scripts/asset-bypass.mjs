@@ -28,5 +28,8 @@ const STATIC = [
 
 config.assets.run_worker_first = ['/**', ...STATIC.map((p) => `!${p}`)]
 config.previews ??= {}
+for (const ns of config.kv_namespaces ?? []) {
+  if (ns.binding === 'KV') ns.id = 'c2967dc103ef4556993c543a53816741'
+}
 writeFileSync(wranglerPath, `${JSON.stringify(config, null, 2)}\n`)
 console.log(`asset-bypass: ${STATIC.length} static paths skip the Worker`)

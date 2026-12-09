@@ -515,11 +515,11 @@ fn pyo3_lone_surrogates_round_trip_through_utf16_marker() {
              assert m.decode_surrogateescape(b'hi-\\xe9-\\xff') == odd\n\
              assert m.tagged({odd: [mixed, (odd,)]}) == {odd: [mixed, (odd,)]}\n\
              assert m.tagged({'$utf16': 'literal'}) == {'$utf16': 'literal'}\n\
-             assert m.tagged({'$utf16': [97]}) == 'a'\n\
+             assert m.tagged({'$utf16': [97]}) == {'$utf16': [97]}\n\
              for bad in ([70000], [-1], [True], [70000, 'x']):\n\
              \x20   got = m.tagged({'$utf16': bad})\n\
              \x20   assert got == {'$utf16': bad}, (bad, got)\n\
-             assert m.tagged({'$tuple': [1, 'a']}) == (1, 'a')\n\
+             assert m.tagged({'$tuple': [1, 'a']}) == {'$tuple': [1, 'a']}\n\
              for same in ({'k': (1, [2, (3, 'x')]), 'n': None}, {1: 'a', 'b': (2,)}, {'one': ({'s'},)},\n\
              \x20            [{'x'}, b'ab', 2 ** 70, -1.5, True], [(i, str(i)) for i in range(3000)]):\n\
              \x20   got = m.tagged(same)\n\
@@ -888,6 +888,163 @@ fn pyo3_required_optional_parameter_is_passed_none_not_left_out() {
         "{:#?}",
         outcome.mismatches
     );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A dict that reads like a marker (MongoDB's `{"$set": {...}}`, a dict `{"$tuple": [...]}`)
+/// stays a dict through the recording and the bridge, so a port that answers the tuple instead fails.
+#[test]
+fn pyo3_marker_shaped_dicts_stay_dicts() {
+    let Some(python) = common::python() else {
+        return;
+    };
+    let root = project(
+        "pyo3-marker-dicts",
+        &[
+            (
+                "pyproject.toml",
+                "[project]\nname = \"mongo\"\nversion = \"0.1.0\"\n",
+            ),
+            (
+                "mongo/__init__.py",
+                "def set_name(name: str) -> dict:\n    return {\"$set\": {\"name\": name}}\n\n\n\
+                 def pair(a: int, b: int) -> dict:\n    return {\"$tuple\": [a, b]}\n\n\n\
+                 def kind(doc: dict) -> str:\n    return type(doc).__name__\n\n\n\
+                 def wrap(doc: dict) -> dict:\n    return doc\n",
+            ),
+        ],
+    );
+    let dir = root.join("port");
+    bridge::bridge(&bridge::Options {
+        root: &root,
+        unit: "mongo/",
+        kind: Some(Kind::Pyo3),
+        out: Some(dir.clone()),
+        name: None,
+        force: false,
+        keep: Vec::new(),
+        lang: None,
+        batch: Vec::new(),
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap();
+    let inputs = root.join("inputs.jsonl");
+    std::fs::write(
+        &inputs,
+        "{\"fn\": \"set_name\", \"args\": [\"x\"]}\n\
+         {\"fn\": \"pair\", \"args\": [1, 2]}\n\
+         {\"fn\": \"kind\", \"args\": [{\"$object\": {\"$set\": {\"a\": 1}}}]}\n\
+         {\"fn\": \"kind\", \"args\": [{\"$set\": [1]}]}\n\
+         {\"fn\": \"wrap\", \"args\": [{\"x\": {\"$tuple\": [1, 2]}}]}\n",
+    )
+    .unwrap();
+    harness::record(&RecordOptions {
+        crate_dir: &dir,
+        count: 0,
+        inputs: Some(&inputs),
+        module: None,
+        resolve_from: None,
+        node_args: &[],
+        sandbox: false,
+    })
+    .unwrap();
+    let cases = std::fs::read_to_string(dir.join("cases.jsonl")).unwrap();
+    for line in [
+        r#"{"fn": "set_name", "args": ["x"], "ok": {"$object": {"$set": {"name": "x"}}}"#,
+        r#"{"fn": "pair", "args": [1, 2], "ok": {"$object": {"$tuple": [1, 2]}}"#,
+        r#"{"fn": "kind", "args": [{"$object": {"$set": {"a": 1}}}], "ok": "dict""#,
+        r#"{"fn": "kind", "args": [{"$set": [1]}], "ok": "set""#,
+        r#"{"fn": "wrap", "args": [{"x": {"$tuple": [1, 2]}}], "ok": {"x": {"$tuple": [1, 2]}}"#,
+    ] {
+        assert!(cases.contains(line), "{line}\n{cases}");
+    }
+
+    let port_path = dir.join("src/port.rs");
+    let port = std::fs::read_to_string(&port_path).unwrap();
+    let with = |bodies: &[(&str, &str)]| {
+        let mut port = port.clone();
+        for (name, body) in bodies {
+            let start = port.find(&format!("pub fn {name}(")).unwrap();
+            let open = start + port[start..].find('{').unwrap();
+            let close = open + port[open..].find("\n}").unwrap();
+            port = format!("{}{{\n    {body}{}", &port[..open], &port[close..]);
+        }
+        // A type of the port's own is read and written as before: a tuple inside it stays a tuple.
+        assert!(
+            port.contains(
+                "pub fn wrap(doc: serde_json::Value) -> Result<serde_json::Value, String>"
+            ),
+            "{port}"
+        );
+        let port = port.replacen(
+            "pub fn wrap(doc: serde_json::Value) -> Result<serde_json::Value, String>",
+            "pub fn wrap(doc: std::collections::BTreeMap<String, serde_json::Value>) -> Result<std::collections::BTreeMap<String, serde_json::Value>, String>",
+            1,
+        );
+        std::fs::write(&port_path, port).unwrap();
+        bridge::refresh(&dir).unwrap();
+        harness::build(&dir).unwrap();
+        harness::diff(&DiffOptions {
+            crate_dir: &dir,
+            module: None,
+            ignore_key_order: false,
+            node_args: &[],
+            float_tolerance: None,
+        })
+        .unwrap()
+    };
+    let kind = "Ok(match &doc { serde_json::Value::Object(o) if o.contains_key(\"$set\") => \"set\", _ => \"dict\" }.to_string())";
+    let set_name = "Ok(serde_json::json!({\"$object\": {\"$set\": {\"name\": name}}}))";
+    let wrap = "Ok(doc)";
+    let outcome = with(&[
+        ("set_name", set_name),
+        (
+            "pair",
+            "Ok(serde_json::json!({\"$object\": {\"$tuple\": [a, b]}}))",
+        ),
+        ("kind", kind),
+        ("wrap", wrap),
+    ]);
+    assert_eq!(
+        (outcome.failed, outcome.passed),
+        (0, outcome.total),
+        "{:#?}",
+        outcome.mismatches
+    );
+    let check = Command::new(python)
+        .env("PYTHONPATH", dir.join("python"))
+        .args([
+            "-c",
+            "import mongo_rs as m\n\
+             assert m.set_name('x') == {'$set': {'name': 'x'}}, m.set_name('x')\n\
+             assert m.pair(1, 2) == {'$tuple': [1, 2]}, m.pair(1, 2)\n\
+             assert m.kind({'$set': {'a': 1}}) == 'dict'\n\
+             assert m.kind({1}) == 'set'\n\
+             assert m.wrap({'x': (1, 2)}) == {'x': (1, 2)}, m.wrap({'x': (1, 2)})\n",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        check.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&check.stdout),
+        String::from_utf8_lossy(&check.stderr)
+    );
+
+    // A port that answers the tuple where the original answered the dict is caught.
+    let outcome = with(&[
+        ("set_name", set_name),
+        ("pair", "Ok(serde_json::json!({\"$tuple\": [a, b]}))"),
+        ("kind", kind),
+        ("wrap", wrap),
+    ]);
+    let failed: Vec<&str> = outcome
+        .mismatches
+        .iter()
+        .filter_map(|m| m["fn"].as_str())
+        .collect();
+    assert_eq!(failed, ["pair"], "{:#?}", outcome.mismatches);
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -4114,7 +4271,7 @@ fn bench_times_the_port_alone_and_blames_a_slow_port_not_the_crossing() {
     std::fs::write(
         dir.join("index.cjs"),
         "exports.double = (n) => n * 2\n\
-         exports.shout = (s) => { let r; for (let i = 0; i < 300; i++) r = s.toUpperCase(); return r }\n",
+         exports.shout = (s) => { let n = 0; for (let i = 0; i < 300; i++) n += (s + i).toUpperCase().length; return n > 0 ? s.toUpperCase() : '' }\n",
     )
     .unwrap();
     common::mark_built(&dir);

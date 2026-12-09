@@ -71,8 +71,8 @@ pub fn discover(root: &Path) -> Result<Workspace> {
             .rsplit_once('/')
             .map_or(String::new(), |(d, _)| d.to_string());
         if matches!(name, "pom.xml" | "build.gradle" | "build.gradle.kts") {
-            let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
-            let (deps, dev) = super::java::dependencies(&text);
+            let raw = std::fs::read_to_string(entry.path()).unwrap_or_default();
+            let (deps, dev) = super::java::dependencies(super::without_bom(&raw));
             packages.push(Package {
                 name: if dir.is_empty() {
                     root.file_name()
@@ -978,13 +978,77 @@ fn declared_name(node: Node<'_>, source: &str) -> Option<String> {
     found
 }
 
+struct JvmOverloadsResolver {
+    aliases: Vec<String>,
+    allow_unqualified: bool,
+}
+
+impl JvmOverloadsResolver {
+    fn from_root(root: Node<'_>, source: &str) -> Self {
+        let mut aliases = Vec::new();
+        let mut allow_unqualified = true;
+        let mut explicit_kotlin_jvm = false;
+        syntax::walk(root, |node| {
+            if node.kind() != "import" || !node.is_named() {
+                return;
+            }
+            let spec = text(node, source).trim_start_matches("import").trim();
+            let (path, alias) = match spec.split_once(" as ") {
+                Some((p, a)) => (p.trim(), Some(a.trim())),
+                None => (spec, None),
+            };
+            if path == "kotlin.jvm.JvmOverloads" {
+                if let Some(alias) = alias {
+                    if !alias.is_empty() {
+                        aliases.push(alias.to_string());
+                    }
+                } else {
+                    explicit_kotlin_jvm = true;
+                    allow_unqualified = true;
+                }
+            } else if alias.is_none() && path.ends_with(".JvmOverloads") && !explicit_kotlin_jvm {
+                allow_unqualified = false;
+            }
+        });
+        Self {
+            aliases,
+            allow_unqualified,
+        }
+    }
+
+    fn matches(&self, mods: &str) -> bool {
+        let mut depth = 0usize;
+        mods.split(move |c: char| {
+            match c {
+                '(' => depth += 1,
+                ')' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']') || depth > 0
+        })
+        .filter(|w| !w.is_empty())
+        .any(|token| {
+            let name = token.trim_start_matches('@');
+            let name = name.split_once(':').map_or(name, |(_, n)| n);
+            name == "kotlin.jvm.JvmOverloads"
+                || (name == "JvmOverloads" && self.allow_unqualified)
+                || self.aliases.iter().any(|a| a == name)
+        })
+    }
+}
+
+struct CollectCtx<'a> {
+    state: &'a MutableState,
+    jvm_overloads: &'a JvmOverloadsResolver,
+}
+
 fn collect(
     container: Node<'_>,
     source: &str,
     owner: &str,
     path: &str,
     default_static: bool,
-    state: &MutableState,
+    ctx: &CollectCtx<'_>,
     out: &mut Vec<ExportedFn>,
 ) {
     let children = named_children(container);
@@ -1044,6 +1108,11 @@ fn collect(
         }
         if mods.contains("JvmName") {
             blocker.get_or_insert_with(|| "renames the JVM method with `@JvmName`".into());
+        }
+        if ctx.jvm_overloads.matches(&mods) {
+            blocker.get_or_insert_with(|| {
+                "generates overloaded JVM methods with `@JvmOverloads`".into()
+            });
         }
         if named_children(function)
             .iter()
@@ -1128,13 +1197,21 @@ fn collect(
         }
         let calls = calls(function, source);
         // A port would read the machine it runs on, as in Java (issue #1409).
-        if blocker.is_none() {
-            blocker = super::reads_clock(&calls)
-                .or_else(|| super::reads_default_locale(&calls))
-                .or_else(|| super::reads_singleton(&calls));
-        }
-        if blocker.is_none() {
-            blocker = state.touched_by(function, source, owner_of(container, source).as_deref());
+        // Prefer state-holding reasons over annotation/signature blockers (except OVERLOADED) so
+        // callers inherit app-state blockers via `state_through_calls`.
+        let state_blocker = super::reads_clock(&calls)
+            .or_else(|| super::reads_default_locale(&calls))
+            .or_else(|| super::reads_singleton(&calls))
+            .or_else(|| {
+                ctx.state
+                    .touched_by(function, source, owner_of(container, source).as_deref())
+            });
+        if let Some(reason) = state_blocker
+            && blocker
+                .as_deref()
+                .is_none_or(|b| !super::holds_state(b) && b != super::OVERLOADED)
+        {
+            blocker = Some(reason);
         }
         if blocker.is_none() {
             let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
@@ -1250,6 +1327,11 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     let mut out = Vec::new();
     let package = package_name_in(root, source);
     let state = MutableState::of(root, source, package.as_deref());
+    let jvm_overloads = JvmOverloadsResolver::from_root(root, source);
+    let ctx = CollectCtx {
+        state: &state,
+        jvm_overloads: &jvm_overloads,
+    };
     for child in named_children(root) {
         match child.kind() {
             "function_declaration" => {
@@ -1260,7 +1342,7 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
                     &owner(&top_class),
                     path,
                     true,
-                    &state,
+                    &ctx,
                     &mut out,
                 );
             }
@@ -1274,7 +1356,7 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
                     &owner(text(name, source)),
                     path,
                     false,
-                    &state,
+                    &ctx,
                     &mut out,
                 );
             }
@@ -1300,12 +1382,12 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
                                         )),
                                         path,
                                         false,
-                                        &state,
+                                        &ctx,
                                         &mut out,
                                     );
                                 }
                             } else if decl.kind() == "companion_object" {
-                                collect(decl, source, &class_owner, path, false, &state, &mut out);
+                                collect(decl, source, &class_owner, path, false, &ctx, &mut out);
                             }
                         }
                     }
@@ -1729,6 +1811,63 @@ mod tests {
             fns.iter()
                 .any(|f| f.blocker.as_deref().unwrap_or("").contains("JvmName")),
             "{fns:?}"
+        );
+    }
+
+    #[test]
+    fn blocks_jvm_overloads_functions() {
+        let src = "package com.example\n\n\
+                   import kotlin.jvm.JvmOverloads as JO\n\n\
+                   @JvmOverloads fun pad(s: String, width: Int = 10, fill: String = \" \"): String = s\n\
+                   @[JvmOverloads] fun grouped(s: String, width: Int = 10): String = s\n\
+                   @JO fun aliased(s: String, width: Int = 10): String = s\n\
+                   @com.acme.JvmOverloads fun custom(s: String): String = s\n\
+                   @Suppress(\"JvmOverloads\") fun suppressed(s: String): String = s\n\
+                   object Text {\n\
+                       @JvmStatic @kotlin.jvm.JvmOverloads fun repeat(s: String, n: Int = 2): String = s\n\
+                   }\n";
+        let fns = exports("src/main/kotlin/com/example/Pad.kt", src);
+        assert_eq!(fns.len(), 6, "{fns:?}");
+        for name in ["pad", "grouped", "aliased", "repeat"] {
+            let f = fns.iter().find(|f| f.name == name).unwrap();
+            assert!(
+                f.blocker.as_deref().unwrap_or("").contains("JvmOverloads"),
+                "{name}: {f:?}"
+            );
+        }
+        for name in ["custom", "suppressed"] {
+            let f = fns.iter().find(|f| f.name == name).unwrap();
+            assert_eq!(f.blocker, None, "{name}: {f:?}");
+        }
+
+        let shadowed = "package com.example\n\n\
+                        import com.acme.JvmOverloads\n\n\
+                        @JvmOverloads fun shadowed(s: String): String = s\n";
+        let shadowed_fns = exports("src/main/kotlin/com/example/Shadowed.kt", shadowed);
+        assert_eq!(shadowed_fns[0].blocker, None);
+
+        let stateful = "package com.example\n\n\
+                        var counter = 0\n\n\
+                        @JvmOverloads fun bump(n: Int = 1): Int {\n\
+                            counter += n\n\
+                            return counter\n\
+                        }\n\
+                        fun next(): Int = bump(1)\n";
+        let stateful_fns = exports("src/main/kotlin/com/example/Counter.kt", stateful);
+        let bump = stateful_fns.iter().find(|f| f.name == "bump").unwrap();
+        assert!(
+            bump.blocker
+                .as_deref()
+                .is_some_and(crate::lang::holds_state),
+            "bump: {bump:?}"
+        );
+        let propagated = crate::bridge::state_through_calls(&stateful_fns);
+        let next_idx = stateful_fns.iter().position(|f| f.name == "next").unwrap();
+        assert!(
+            propagated[next_idx]
+                .as_deref()
+                .is_some_and(|r| r.contains("bump")),
+            "next propagated: {propagated:?}"
         );
     }
 

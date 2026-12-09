@@ -31,6 +31,13 @@ There is no apt repository yet, so `apt upgrade` does not update it; install the
 cargo install --path .
 ```
 
+The plugin's MCP config (`plugin/.mcp.json`) starts `rust-anything mcp` from PATH, so install it with
+`npm install -g rust-anything` (a prebuilt binary) or `cargo install rust-anything`; in a cloud environment
+whose image lacks it, put that line in the setup script. `rust-anything doctor` says when it is not on PATH.
+The npm package ships prebuilt binaries for macOS (arm64, x64), Linux with glibc (arm64, x64) and
+Windows x64 only; on Linux musl (such as Alpine) or any other platform, use `cargo install rust-anything`.
+On Windows the plugin cannot start npm's `.cmd` shim, so use Scoop or Cargo there.
+
 `record`, `diff` and `bench` run the original in its own runtime: Node 22.6+ for TS (it runs `.ts`
 sources directly, adding `--experimental-strip-types` on 22.6 to 22.17), Python 3.9+ for Python
 and C (ctypes), Go 1.22+, Ruby 3+, JDK 17+ (`javac` and `java`), `kotlinc` for Kotlin, PHP 8+

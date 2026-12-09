@@ -2,7 +2,8 @@
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    PropertyKey, Statement, TSLiteral, TSSignature, TSTupleElement, TSType, TSTypeName,
+    Expression, PropertyKey, Statement, TSLiteral, TSSignature, TSTupleElement, TSType, TSTypeName,
+    UnaryOperator,
 };
 use oxc_parser::Parser;
 use oxc_span::SourceType;
@@ -102,8 +103,35 @@ fn convert(ty: &TSType) -> Shape {
             TSLiteral::StringLiteral(s) => Shape::LitStr(s.value.display().to_string()),
             TSLiteral::NumericLiteral(n) => Shape::LitNum(n.value),
             TSLiteral::BooleanLiteral(b) => Shape::LitBool(b.value),
-            _ => Shape::Any,
+            TSLiteral::BigIntLiteral(_) => Shape::BigInt,
+            TSLiteral::TemplateLiteral(t) if t.expressions.is_empty() && t.quasis.len() == 1 => t
+                .quasis[0]
+                .value
+                .cooked
+                .map_or(Shape::Str, |s| Shape::LitStr(s.display().to_string())),
+            TSLiteral::TemplateLiteral(_) => Shape::Str,
+            TSLiteral::UnaryExpression(u) => match (&u.operator, &u.argument) {
+                (UnaryOperator::UnaryNegation, Expression::NumericLiteral(n)) => {
+                    Shape::LitNum(-n.value)
+                }
+                (UnaryOperator::UnaryPlus, Expression::NumericLiteral(n)) => Shape::LitNum(n.value),
+                (
+                    UnaryOperator::UnaryNegation | UnaryOperator::UnaryPlus,
+                    Expression::BigIntLiteral(_),
+                ) => Shape::BigInt,
+                _ => Shape::Any,
+            },
         },
+        TSType::TSTemplateLiteralType(t) => {
+            if t.types.is_empty() && t.quasis.len() == 1 {
+                t.quasis[0]
+                    .value
+                    .cooked
+                    .map_or(Shape::Str, |s| Shape::LitStr(s.display().to_string()))
+            } else {
+                Shape::Str
+            }
+        }
         TSType::TSUnionType(u) => Shape::Union(u.types.iter().map(convert).collect()),
         TSType::TSArrayType(a) => Shape::Array(Box::new(convert(&a.element_type))),
         TSType::TSTypeOperatorType(op) => convert(&op.type_annotation),
@@ -216,6 +244,20 @@ mod tests {
         assert_eq!(
             parse("{ [k: string]: number }"),
             Shape::Object(vec![], Some(Box::new(Shape::Num)))
+        );
+        assert_eq!(
+            parse("-1 | 0 | 1.5"),
+            Shape::Union(vec![
+                Shape::LitNum(-1.0),
+                Shape::LitNum(0.0),
+                Shape::LitNum(1.5),
+            ])
+        );
+        assert_eq!(parse("`px`"), Shape::LitStr("px".into()));
+        assert_eq!(parse("`v${number}`"), Shape::Str);
+        assert_eq!(
+            parse("-1n | 2n"),
+            Shape::Union(vec![Shape::BigInt, Shape::BigInt])
         );
     }
 

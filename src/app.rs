@@ -1032,7 +1032,11 @@ pub(crate) fn shell_quote(word: &str) -> String {
 /// Format a path for a suggested command. Keep a cmd-compatible spelling for simple Windows
 /// paths with backticks or typographic quotes when the hint previously printed them bare.
 pub fn cli_path(path: impl AsRef<Path>) -> String {
-    format_cli_word(&path.as_ref().to_string_lossy(), HintWord::BarePath)
+    let word = path.as_ref().to_string_lossy();
+    if word.starts_with('-') {
+        return format_cli_word(&format!("./{word}"), HintWord::BarePath);
+    }
+    format_cli_word(&word, HintWord::BarePath)
 }
 
 pub(crate) fn quoted_cli_path(path: &Path) -> String {
@@ -1768,9 +1772,13 @@ fn find_examples(repo: &Path, names: &[String], run: &[String]) -> Vec<Case> {
 }
 
 /// The documented examples no recorded case runs, as the command line the docs show.
-pub(crate) fn unrecorded_examples(repo: &Path, config: &Config) -> Result<Vec<String>> {
+pub(crate) fn unrecorded_examples(
+    repo: &Path,
+    repo_arg: &Path,
+    config: &Config,
+) -> Result<Vec<String>> {
     if config.http.is_some() {
-        return crate::http::unrecorded_examples(repo);
+        return crate::http::unrecorded_examples(repo, repo_arg);
     }
     let recorded: BTreeSet<String> = load_specs(&cases_dir(repo))?
         .iter()
@@ -4705,6 +4713,20 @@ pub(crate) fn replay_unwritten(opts: &ReplayOptions) -> Result<ReplayOutcome> {
     replay_cases(opts).map(grouped)
 }
 
+fn check_library_options(opts: &ReplayOptions, name: &str) -> Result<()> {
+    for (flag, given) in [
+        ("--build", opts.build.is_some()),
+        ("--timeout", opts.timeout_secs.is_some()),
+        ("--port", opts.port.is_some()),
+    ] {
+        ensure!(
+            !given,
+            "{name} is a library: its cases replay through each unit's bindings, so {flag} does not apply"
+        );
+    }
+    Ok(())
+}
+
 fn replay_cases(opts: &ReplayOptions) -> Result<ReplayOutcome> {
     check_timeout(opts.timeout_secs)?;
     let repo = crate::walk::resolve_root(opts.repo)?;
@@ -4714,11 +4736,7 @@ fn replay_cases(opts: &ReplayOptions) -> Result<ReplayOutcome> {
         && let Ok(state) = crate::front_door::State::load(&repo)
         && state.kind == crate::front_door::AppKind::Library
     {
-        ensure!(
-            opts.build.is_none(),
-            "{} is a library: its cases replay through each unit's bindings, so --build does not apply",
-            state.name
-        );
+        check_library_options(opts, &state.name)?;
         return crate::library::replay_unwritten(&repo, &state, opts.case);
     }
     let record = format!(
@@ -5389,6 +5407,10 @@ mod tests {
         let cli_word = |word, windows| super::cli_word(word, windows, HintWord::BarePath);
         // Linux and macOS: `shell_quote`.
         assert_eq!(cli_word("rust/slug-rs", false), "rust/slug-rs");
+        assert_eq!(super::cli_path("-my-api"), "./-my-api");
+        if !cfg!(windows) {
+            assert_eq!(super::cli_path("-my api"), "'./-my api'");
+        }
         assert_eq!(
             cli_word("/home/me/my project/rust/slug-rs", false),
             "'/home/me/my project/rust/slug-rs'"

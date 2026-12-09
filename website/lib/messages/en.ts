@@ -120,6 +120,7 @@ export const en = {
     } as Record<string, string>,
   },
   hero: {
+    announce: 'Waitlist open: private skills and a hosted crate index',
     title1: 'Rewrite your app in Rust.',
     title2: 'Prove it behaves the same.',
     sub: 'Rust Anything records what your code does, then replays every recorded case against the Rust port. Your agent writes the Rust. Nothing ships until the outputs match.',

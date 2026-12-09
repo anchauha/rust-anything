@@ -176,6 +176,37 @@ fn go_bridges_slice_mutators_and_printers_and_keeps_what_it_cannot_see() {
     );
 }
 
+/// Every identity call of Go's `os` package reads the machine, and `go doc os` lists six:
+/// `Getpid`, `Getppid`, `Getuid`, `Geteuid`, `Getgid` and `Getegid`. `Geteuid` and `Getegid` were
+/// left out, so a function that read either was bridged and a port that reads nothing matched the
+/// recording, which holds this machine's ids. A neighbour of the same package that reads no
+/// machine state, `os.Getpagesize`, still bridges, as does a pure function.
+#[test]
+fn go_keeps_every_identity_call_of_the_os_package() {
+    let (exports, kept) = bridge_one(
+        Lang::Go,
+        "ids.go",
+        "package ids\n\nimport \"os\"\n\n\
+         func Euid() int { return os.Geteuid() }\n\n\
+         func Egid() int { return os.Getegid() }\n\n\
+         func Uid() int { return os.Getuid() }\n\n\
+         func Gid() int { return os.Getgid() }\n\n\
+         func Pid() int { return os.Getpid() }\n\n\
+         func Ppid() int { return os.Getppid() }\n\n\
+         func PageSize() int { return os.Getpagesize() }\n\n\
+         func Twice(n int) int { return n * 2 }\n",
+    );
+    for name in ["Euid", "Egid", "Uid", "Gid", "Pid", "Ppid"] {
+        assert!(
+            kept
+                .iter()
+                .any(|k| k.starts_with(&format!("{name}: ")) && k.contains("reads the environment")),
+            "{name}: {kept:?}"
+        );
+    }
+    assert_eq!(exports, ["PageSize", "Twice"], "kept {kept:?}");
+}
+
 #[test]
 fn java_bridges_collection_mutators_and_printers_and_keeps_what_it_cannot_see() {
     let (exports, kept) = bridge_one(

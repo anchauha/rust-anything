@@ -304,9 +304,90 @@ fn f64_literal(f: f64) -> String {
     }
 }
 
+/// Which `$object` escapes a typed parameter's recorded value loses before `from_json`: the bridge
+/// of each language hands a type of the port's own the value without them.
+#[derive(Clone, Copy)]
+pub(crate) enum Escapes {
+    Keep,
+    /// The TS codec's: an `$object` around an object shaped like a TS marker.
+    Ts,
+    /// The Python codec's: every one-key `$object` around an object, as `pyconv::arg` reads it.
+    Python,
+    /// The Python codec's, for a type `pyconv` converts directly: a `HashMap` reads the dict's
+    /// entries one by one, so only the escape around a map goes, and a `Value` keeps its own.
+    PythonDirect,
+}
+
+/// `T` of a `HashMap<String, T>`, the map `pyconv` converts directly.
+fn hashmap_value(ty: &str) -> Option<&str> {
+    let ty = ty.trim();
+    let ty = ty.strip_prefix("std::").unwrap_or(ty);
+    let ty = ty.strip_prefix("collections::").unwrap_or(ty);
+    let rest = ty.strip_prefix("HashMap")?.trim_start();
+    let args = rest.strip_prefix('<')?.strip_suffix('>')?.trim();
+    args.strip_prefix("String")?
+        .trim_start()
+        .strip_prefix(',')
+        .map(str::trim)
+}
+
+/// `value` as `FromPy` for `ty` reads it: each `HashMap` level drops the escape around its dict.
+fn unwrap_python_direct(value: Value, ty: &str) -> Value {
+    if let Some(inner) = option_inner(ty) {
+        return if value.is_null() {
+            value
+        } else {
+            unwrap_python_direct(value, inner)
+        };
+    }
+    match (vec_inner(ty), hashmap_value(ty), value) {
+        (Some(inner), _, Value::Array(items)) => Value::Array(
+            items
+                .into_iter()
+                .map(|x| unwrap_python_direct(x, inner))
+                .collect(),
+        ),
+        (_, Some(inner), Value::Object(mut o)) => {
+            if o.len() == 1
+                && matches!(o.get("$object"), Some(Value::Object(_)))
+                && let Some(Value::Object(escaped)) = o.remove("$object")
+            {
+                o = escaped;
+            }
+            Value::Object(
+                o.into_iter()
+                    .map(|(k, v)| (k, unwrap_python_direct(v, inner)))
+                    .collect(),
+            )
+        }
+        (_, _, value) => value,
+    }
+}
+
+/// `value` without the Python codec's `$object` escapes, one level each, as `pyconv` reads it.
+fn unwrap_python_escapes(value: Value) -> Value {
+    match value {
+        Value::Array(items) => Value::Array(items.into_iter().map(unwrap_python_escapes).collect()),
+        Value::Object(mut o) => {
+            if o.len() == 1
+                && matches!(o.get("$object"), Some(Value::Object(_)))
+                && let Some(Value::Object(inner)) = o.remove("$object")
+            {
+                o = inner;
+            }
+            Value::Object(
+                o.into_iter()
+                    .map(|(k, v)| (k, unwrap_python_escapes(v)))
+                    .collect(),
+            )
+        }
+        other => other,
+    }
+}
+
 #[cfg(test)]
 fn rust_expr(v: &Value, ty: &str, uses_serde: &mut bool) -> Option<(String, String)> {
-    rust_expr_with(v, ty, false, uses_serde)
+    rust_expr_with(v, ty, Escapes::Keep, uses_serde)
 }
 
 fn rust_expr_for(
@@ -316,15 +397,29 @@ fn rust_expr_for(
     ty: &str,
     uses_serde: &mut bool,
 ) -> Option<(String, String)> {
-    let unwrap_markers =
-        ctx.lang == Lang::Ts && !cb.api_uses_json_value && !crate::codegen::mentions_json_value(ty);
-    rust_expr_with(v, ty, unwrap_markers, uses_serde)
+    rust_expr_with(
+        v,
+        ty,
+        escapes_for(ctx.lang, cb.api_uses_json_value, ty),
+        uses_serde,
+    )
+}
+
+/// The escapes a recorded value of `ty` loses on its way into a port of `lang`.
+pub(crate) fn escapes_for(lang: Lang, api_uses_json_value: bool, ty: &str) -> Escapes {
+    match lang {
+        Lang::Ts if !api_uses_json_value && !crate::codegen::mentions_json_value(ty) => Escapes::Ts,
+        // What `pyconv::arg` reads: a type `pyconv` does not convert directly.
+        Lang::Python if !crate::codegen_py::direct(ty) => Escapes::Python,
+        Lang::Python => Escapes::PythonDirect,
+        _ => Escapes::Keep,
+    }
 }
 
 pub(crate) fn rust_expr_with(
     v: &Value,
     ty: &str,
-    unwrap_markers: bool,
+    escapes: Escapes,
     uses_serde: &mut bool,
 ) -> Option<(String, String)> {
     let ty = ty.trim();
@@ -364,7 +459,7 @@ pub(crate) fn rust_expr_with(
             if v.is_null() || is_undefined(v) {
                 Some(("None".into(), "O:None".into()))
             } else {
-                let (expr, key) = rust_expr_with(v, inner, unwrap_markers, uses_serde)?;
+                let (expr, key) = rust_expr_with(v, inner, escapes, uses_serde)?;
                 Some((format!("Some({expr})"), format!("O:Some({key})")))
             }
         }
@@ -384,7 +479,7 @@ pub(crate) fn rust_expr_with(
             let mut exprs = Vec::with_capacity(arr.len());
             let mut keys = Vec::with_capacity(arr.len());
             for item in arr {
-                let (e, k) = rust_expr_with(item, inner, unwrap_markers, uses_serde)?;
+                let (e, k) = rust_expr_with(item, inner, escapes, uses_serde)?;
                 exprs.push(e);
                 keys.push(k);
             }
@@ -403,11 +498,20 @@ pub(crate) fn rust_expr_with(
                 ))
             } else if wire(ty) == Wire::Json {
                 let plain;
-                let target = if unwrap_markers {
-                    plain = unwrap_object_markers(v.clone());
-                    &plain
-                } else {
-                    v
+                let target = match escapes {
+                    Escapes::Keep => v,
+                    Escapes::Ts => {
+                        plain = unwrap_object_markers(v.clone());
+                        &plain
+                    }
+                    Escapes::Python => {
+                        plain = unwrap_python_escapes(v.clone());
+                        &plain
+                    }
+                    Escapes::PythonDirect => {
+                        plain = unwrap_python_direct(v.clone(), ty);
+                        &plain
+                    }
                 };
                 let json = serde_json::to_string(target).ok()?;
                 *uses_serde = true;
@@ -4084,6 +4188,79 @@ fn main() {{\n\
         assert!(
             value_expr.contains("$object"),
             "crate mentioning serde_json::Value must preserve $object marker: {value_expr}"
+        );
+    }
+
+    /// A typed Python batch parameter gets the dict the bridge's `pyconv::arg` gives the port: a
+    /// recorded `{"$object": {...}}` escape loses one level, and a `Value` parameter keeps it.
+    #[test]
+    fn unwraps_python_escapes_for_typed_params_only() {
+        let mut uses_serde = false;
+        let typed = "std::collections::BTreeMap<String, i64>";
+        let (expr, _) = rust_expr_with(
+            &json!({"$object": {"$repr": 2}}),
+            typed,
+            Escapes::Python,
+            &mut uses_serde,
+        )
+        .unwrap();
+        assert_eq!(expr, format!("from_json({:?})", r#"{"$repr":2}"#));
+        // A user dict `{"$object": {"a": 1}}` is recorded escaped once more.
+        let (expr, _) = rust_expr_with(
+            &json!({"$object": {"$object": {"a": 1}}}),
+            "std::collections::BTreeMap<String, serde_json::Value>",
+            Escapes::Python,
+            &mut uses_serde,
+        )
+        .unwrap();
+        assert_eq!(expr, format!("from_json({:?})", r#"{"$object":{"a":1}}"#));
+        let (expr, _) = rust_expr_with(
+            &json!({"$object": {"$repr": 2}}),
+            "serde_json::Value",
+            Escapes::Python,
+            &mut uses_serde,
+        )
+        .unwrap();
+        assert!(expr.contains("$object"), "{expr}");
+    }
+
+    /// A `HashMap` parameter is read entry by entry (`FromPy`), so the batch check drops the escape
+    /// around each map and keeps the one a `serde_json::Value` entry holds.
+    #[test]
+    fn unwraps_python_escapes_of_direct_maps_only_at_map_levels() {
+        let mut uses_serde = false;
+        let (expr, _) = rust_expr_with(
+            &json!({"$object": {"$repr": 2}}),
+            "std::collections::HashMap<String, i64>",
+            Escapes::PythonDirect,
+            &mut uses_serde,
+        )
+        .unwrap();
+        assert_eq!(expr, format!("from_json({:?})", r#"{"$repr":2}"#));
+        let (expr, _) = rust_expr_with(
+            &json!({"$object": {"$set": {"$object": {"$tuple": 1}}}}),
+            "Option<HashMap<String, HashMap<String, i64>>>",
+            Escapes::PythonDirect,
+            &mut uses_serde,
+        )
+        .unwrap();
+        assert_eq!(
+            expr,
+            format!("Some(from_json({:?}))", r#"{"$set":{"$tuple":1}}"#)
+        );
+        let (expr, _) = rust_expr_with(
+            &json!({"a": {"$object": {"$repr": 2}}, "b": {"$tuple": [1, 2]}}),
+            "HashMap<String, serde_json::Value>",
+            Escapes::PythonDirect,
+            &mut uses_serde,
+        )
+        .unwrap();
+        assert_eq!(
+            expr,
+            format!(
+                "from_json({:?})",
+                r#"{"a":{"$object":{"$repr":2}},"b":{"$tuple":[1,2]}}"#
+            )
         );
     }
 }

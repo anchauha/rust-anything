@@ -273,7 +273,7 @@ fn a_ts_class_port_that_keeps_the_wrong_state_fails_diff() {
         notes,
         vec![format!(
             "state exploration: {}",
-            explore::summary_line(summary)
+            explore::summary_line(summary, explore::Flags::Record)
         )]
     );
 }
@@ -462,4 +462,53 @@ fn explore_lists_the_states_as_text_json_and_dot_and_leaves_the_recording() {
         text.contains("Lru: 37 states") && text.contains("new Lru(2.0).set(\"a\", 0.0)"),
         "{text}"
     );
+}
+
+#[test]
+fn explore_python_class_writes_python_call_sequences_and_dot_labels() {
+    let toggle = "\
+from typing import Optional
+
+
+class Toggle:
+    def __init__(self, on: bool = False):
+        self._on = on
+        self._label = None
+
+    def set(self, on: bool) -> None:
+        self._on = on
+
+    def name(self, label: Optional[str]) -> None:
+        self._label = label
+
+    def state(self) -> bool:
+        return self._on
+";
+    let p = project("py-toggle", "toggle.py", toggle, None, Lang::Python);
+    let dot = p.root.join("toggle.dot");
+    let out = common::cli()
+        .arg("explore")
+        .arg(&p.crate_dir)
+        .args(["--states", "6", "--dot"])
+        .arg(&dot)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("Toggle(False)"), "{text}");
+    assert!(text.contains("Toggle(False).name(\"a\")"), "{text}");
+    assert!(text.contains("constructors: (False) (True)"), "{text}");
+    assert!(!text.contains("new Toggle"), "{text}");
+    assert!(!text.contains("undefined"), "{text}");
+
+    let graph = std::fs::read_to_string(&dot).unwrap();
+    assert!(graph.contains("S0\\nToggle(False)\\n"), "{graph}");
+    assert!(graph.contains("set(False)"), "{graph}");
+    assert!(graph.contains("name(None)"), "{graph}");
+    assert!(!graph.contains("new Toggle"), "{graph}");
+    assert!(!graph.contains("undefined"), "{graph}");
 }

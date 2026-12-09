@@ -425,6 +425,102 @@ fn python_batches_that_name_a_missing_parameter_are_refused() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
+/// A crate with a Python batch over `add:a` whose `add` then returns a list, which a batch cannot
+/// hold: `refresh` refuses it.
+fn batch_crate_with_list_result(name: &str) -> (common::Scratch, PathBuf) {
+    let (root, dir) = bridged_file(
+        name,
+        "calc.py",
+        "def add(a: int, b: int) -> int:\n    return a + b\n",
+    );
+    bridge::add_batches(&dir, &["add:a".into()]).unwrap();
+    let port = dir.join("src/port.rs");
+    let source = std::fs::read_to_string(&port).unwrap();
+    assert!(source.contains("Result<i64, String>"), "{source}");
+    std::fs::write(
+        &port,
+        source.replace("-> Result<i64, String>", "-> Result<Vec<i64>, String>"),
+    )
+    .unwrap();
+    (root, dir)
+}
+
+#[test]
+fn refresh_says_how_to_drop_a_batch_it_refuses() {
+    let (_root, dir) = batch_crate_with_list_result("batch-refusal-hint");
+    let out = common::cli().arg("refresh").arg(&dir).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        stderr.contains(
+            "`add` returns `Vec<i64>`; drop the batch: leave out `--batch`, or, if the crate \
+             already has it, run `rust-anything refresh <crate> --no-batch add`"
+        ),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn bridge_refusing_a_batch_does_not_send_the_user_to_a_crate_that_does_not_exist() {
+    let root = common::Scratch::new(
+        std::env::temp_dir().join(format!("rust-anything-bridge-hint-{}", std::process::id())),
+    );
+    std::fs::write(
+        root.join("calc.py"),
+        "def tags(a: int) -> list[int]:\n    return [a]\n",
+    )
+    .unwrap();
+    let out = common::cli()
+        .arg("bridge")
+        .arg(&*root)
+        .args(["calc.py", "--batch", "tags:a"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(stderr.contains("batch results must be"), "{stderr}");
+    assert!(stderr.contains("leave out `--batch`"), "{stderr}");
+    assert!(stderr.contains("if the crate already has it"), "{stderr}");
+    assert!(!root.join("rust").exists(), "nothing is written");
+}
+
+#[test]
+fn refresh_no_batch_drops_the_batches_the_port_cannot_serve() {
+    let (_root, dir) = batch_crate_with_list_result("refresh-no-batch");
+    assert_eq!(Manifest::load(&dir).unwrap().batches.len(), 1);
+    let out = common::cli()
+        .args(["refresh", "--no-batch", "add"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(Manifest::load(&dir).unwrap().batches.is_empty());
+    let lib = std::fs::read_to_string(dir.join("src/lib.rs")).unwrap();
+    assert!(!lib.contains("AddBatch"), "{lib}");
+    assert!(lib.contains("global_allocator"), "{lib}");
+    // The crate refreshes on its own from here on.
+    let out = common::cli().arg("refresh").arg(&dir).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
+
+#[test]
+fn refresh_no_batch_that_fails_says_nothing_about_the_allocator_and_changes_nothing() {
+    let (_root, dir) = batch_crate_with_list_result("refresh-no-batch-fails");
+    let port = dir.join("src/port.rs");
+    std::fs::write(&port, "").unwrap();
+    let manifest = dir.join("rust-anything.json");
+    let before = std::fs::read_to_string(&manifest).unwrap();
+    let out = common::cli()
+        .args(["refresh", "--no-batch", "add"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!stdout.contains("allocator"), "{stdout}");
+    assert_eq!(std::fs::read_to_string(&manifest).unwrap(), before);
+}
+
 #[test]
 fn diff_rejects_an_empty_recording() {
     if !common::have("node") {
@@ -1561,7 +1657,23 @@ fn benchmark_marks_functions_whose_cases_do_not_match() {
         resolve_from: None,
         node_args: &[],
     });
+    let cli = |extra: &[&str]| {
+        let out = common::cli()
+            .args(["bench"])
+            .arg(&dir)
+            .args(["--min-ms", "1"])
+            .args(extra)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let (text, json) = (cli(&[]), cli(&["--json"]));
     std::fs::remove_dir_all(root).unwrap();
+    // `bench` names the load average where the platform has one; `--json` stays the rows.
+    if cfg!(unix) {
+        assert!(text.contains("Machine: load "), "{text}");
+    }
+    assert!(!json.contains("Machine:"), "{json}");
     let rows = result.unwrap();
     let failing: Vec<(&str, bool)> = rows.iter().map(|r| (r.name.as_str(), r.failing)).collect();
     assert_eq!(failing, [("double", false), ("triple", true)], "{rows:?}");
@@ -6274,4 +6386,93 @@ fn bench_counts_the_originals_runtime_calls_and_times_a_baseline_before_the_port
     let stamp = &rows[1].original_calls;
     assert_eq!(stamp.get("Date"), Some(&1.0), "{rows:?}");
     assert_eq!(stamp.get("regex"), None, "{rows:?}");
+}
+
+/// A Java batch class is a file of its own whose natives the library loses with its batches.
+#[test]
+fn refresh_no_batch_removes_the_java_batch_class_and_only_that() {
+    let root = common::Scratch::new(std::env::temp_dir().join(format!(
+        "rust-anything-no-batch-java-{}",
+        std::process::id()
+    )));
+    let unit = "com/example/Textkit.java";
+    std::fs::create_dir_all(root.join("com/example")).unwrap();
+    std::fs::write(
+        root.join(unit),
+        "package com.example;\n\npublic class Textkit {\n    public static String spaced(String text) {\n        return text;\n    }\n}\n",
+    )
+    .unwrap();
+    let dir = root.join("rust/textkit-rs");
+    bridge::bridge(&bridge::Options {
+        root: &root,
+        unit,
+        kind: None,
+        out: Some(dir.clone()),
+        name: None,
+        force: false,
+        keep: Vec::new(),
+        lang: None,
+        batch: vec!["spaced:text".into()],
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap();
+    let batch = dir.join("java/com/example/SpacedBatch.java");
+    let own = dir.join("java/com/example/Own.java");
+    assert!(batch.exists());
+    std::fs::write(&own, "package com.example;\nclass Own {}\n").unwrap();
+    // The port no longer serves the batch, as in the case `--no-batch` is for.
+    let port = dir.join("src/port.rs");
+    let source = std::fs::read_to_string(&port).unwrap();
+    std::fs::write(&port, source.replace("-> String", "-> Vec<String>")).unwrap();
+
+    bridge::drop_batches(&dir, &[]).unwrap();
+    assert!(!batch.exists(), "the batch class is left behind");
+    assert!(own.exists(), "a file the batches did not write is removed");
+    assert!(dir.join("java/com/example/Textkit.java").exists());
+}
+
+/// The manifest is a file anyone can edit: a function named like a path must not take a file
+/// outside the crate's `java/` folder with it.
+#[test]
+fn refresh_no_batch_does_not_remove_a_file_outside_the_java_folder() {
+    let root = common::Scratch::new(std::env::temp_dir().join(format!(
+        "rust-anything-no-batch-escape-{}",
+        std::process::id()
+    )));
+    let unit = "com/example/Textkit.java";
+    std::fs::create_dir_all(root.join("com/example")).unwrap();
+    std::fs::write(
+        root.join(unit),
+        "package com.example;\n\npublic class Textkit {\n    public static String spaced(String text) {\n        return text;\n    }\n}\n",
+    )
+    .unwrap();
+    let dir = root.join("rust/textkit-rs");
+    bridge::bridge(&bridge::Options {
+        root: &root,
+        unit,
+        kind: None,
+        out: Some(dir.clone()),
+        name: None,
+        force: false,
+        keep: Vec::new(),
+        lang: None,
+        batch: vec!["spaced:text".into()],
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap();
+    // From java/com/example, five folders up is the root that holds `rust/`.
+    let victim = root.join("VictimBatch.java");
+    std::fs::write(&victim, "keep me").unwrap();
+    let manifest = dir.join(bridge::MANIFEST);
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        text.replace("\"spaced\"", "\"../../../../../Victim\""),
+    )
+    .unwrap();
+
+    bridge::drop_batches(&dir, &[]).unwrap();
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
 }

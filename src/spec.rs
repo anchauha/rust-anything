@@ -60,6 +60,18 @@ fn crate_name(name: &str, from_flag: bool) -> Result<String> {
     Ok(name.to_string())
 }
 
+/// The crate name a folder gives by default: its own name, read from the absolute path as the
+/// CLI reads it, so `.` and `./` name the folder they stand for.
+fn folder_name(dir: &Path) -> Result<String> {
+    let dir = std::path::absolute(dir).with_context(|| format!("resolving {}", dir.display()))?;
+    crate_name(
+        &dir.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        false,
+    )
+}
+
 pub fn new_app(dir: &Path, name: Option<&str>) -> Result<NewOutcome> {
     if dir.exists() {
         ensure!(dir.is_dir(), "{} is a file", dir.display());
@@ -75,12 +87,7 @@ pub fn new_app(dir: &Path, name: Option<&str>) -> Result<NewOutcome> {
     }
     let name = match name {
         Some(n) => crate_name(n, true)?,
-        None => crate_name(
-            &dir.file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-            false,
-        )?,
+        None => folder_name(dir)?,
     };
     let config = serde_json::to_string_pretty(&app::Config::new(&name))? + "\n";
     let files: Vec<(String, String)> = vec![
@@ -408,6 +415,153 @@ fn source_version(dir: &Path) -> String {
         .collect()
 }
 
+#[derive(Clone, Copy)]
+enum RustLiteral {
+    Normal,
+    Raw(usize),
+}
+
+#[derive(Default)]
+struct RustScanner {
+    block_comment_depth: usize,
+    in_string: Option<RustLiteral>,
+}
+
+fn is_rust_ident_continue(c: char) -> bool {
+    c == '_' || c.is_alphanumeric()
+}
+
+fn raw_string_start(chars: &[char], k: usize) -> Option<(usize, usize)> {
+    if k > 0 && is_rust_ident_continue(chars[k - 1]) {
+        return None;
+    }
+    let after = if chars[k] == 'r' {
+        k + 1
+    } else if matches!(chars[k], 'b' | 'c') && chars.get(k + 1) == Some(&'r') {
+        k + 2
+    } else {
+        return None;
+    };
+    let mut hashes = 0;
+    while chars.get(after + hashes) == Some(&'#') {
+        hashes += 1;
+    }
+    (chars.get(after + hashes) == Some(&'"')).then_some((after + hashes, hashes))
+}
+
+fn char_literal_end(chars: &[char], k: usize) -> Option<usize> {
+    let tick = if chars[k] == '\'' {
+        k
+    } else if chars[k] == 'b'
+        && chars.get(k + 1) == Some(&'\'')
+        && (k == 0 || !is_rust_ident_continue(chars[k - 1]))
+    {
+        k + 1
+    } else {
+        return None;
+    };
+    if chars.get(tick + 1) == Some(&'\\') {
+        let mut q = tick + 3;
+        let limit = chars.len().min(tick + 13);
+        while q < limit {
+            if chars[q] == '\'' {
+                return Some(q);
+            }
+            q += 1;
+        }
+        None
+    } else if chars.get(tick + 1).is_some_and(|&c| c != '\\' && c != '\'')
+        && chars.get(tick + 2) == Some(&'\'')
+    {
+        Some(tick + 2)
+    } else {
+        None
+    }
+}
+
+impl RustScanner {
+    fn line(&mut self, line: &str) -> String {
+        let chars: Vec<char> = line.chars().collect();
+        let mut out = String::with_capacity(line.len());
+        let mut k = 0;
+        while k < chars.len() {
+            if self.block_comment_depth > 0 {
+                if chars[k] == '/' && chars.get(k + 1) == Some(&'*') {
+                    self.block_comment_depth += 1;
+                    k += 2;
+                } else if chars[k] == '*' && chars.get(k + 1) == Some(&'/') {
+                    self.block_comment_depth -= 1;
+                    k += 2;
+                    if self.block_comment_depth == 0 {
+                        out.push(' ');
+                    }
+                } else {
+                    k += 1;
+                }
+                continue;
+            }
+            if let Some(lit) = self.in_string {
+                match lit {
+                    RustLiteral::Normal => {
+                        if chars[k] == '\\' {
+                            k += 2.min(chars.len() - k);
+                        } else if chars[k] == '"' {
+                            self.in_string = None;
+                            out.push('"');
+                            k += 1;
+                        } else {
+                            out.push(' ');
+                            k += 1;
+                        }
+                    }
+                    RustLiteral::Raw(hashes) => {
+                        if chars[k] == '"'
+                            && k + 1 + hashes <= chars.len()
+                            && chars[k + 1..k + 1 + hashes].iter().all(|&c| c == '#')
+                        {
+                            self.in_string = None;
+                            out.push('"');
+                            k += 1 + hashes;
+                        } else {
+                            out.push(' ');
+                            k += 1;
+                        }
+                    }
+                }
+                continue;
+            }
+            if chars[k] == '/' && chars.get(k + 1) == Some(&'/') {
+                break;
+            }
+            if chars[k] == '/' && chars.get(k + 1) == Some(&'*') {
+                self.block_comment_depth = 1;
+                k += 2;
+                continue;
+            }
+            if let Some((quote_idx, hashes)) = raw_string_start(&chars, k) {
+                self.in_string = Some(RustLiteral::Raw(hashes));
+                out.push('"');
+                k = quote_idx + 1;
+                continue;
+            }
+            if chars[k] == '"' {
+                self.in_string = Some(RustLiteral::Normal);
+                out.push('"');
+                k += 1;
+                continue;
+            }
+            if let Some(end) = char_literal_end(&chars, k) {
+                out.push(' ');
+                k = end + 1;
+                continue;
+            }
+            out.push(chars[k]);
+            k += 1;
+        }
+        out
+    }
+}
+
 fn placeholders_check(dir: &Path) -> Check {
     let mut files = Vec::new();
     files_in(&dir.join("src"), &mut files);
@@ -418,8 +572,9 @@ fn placeholders_check(dir: &Path) -> Check {
     {
         let text = std::fs::read_to_string(file).unwrap_or_default();
         let rel = file.strip_prefix(dir).unwrap_or(file).to_string_lossy();
+        let mut scanner = RustScanner::default();
         for (i, line) in text.lines().enumerate() {
-            let code = line.split("//").next().unwrap_or("");
+            let code = scanner.line(line);
             if code.contains("todo!(") || code.contains("unimplemented!(") {
                 found.push(format!("{}:{}", rel.replace('\\', "/"), i + 1));
             }
@@ -906,5 +1061,32 @@ mod tests {
     #[test]
     fn approve_text_says_when_there_are_no_arguments() {
         assert_eq!(approve_line(&[]), "Approved case: (no arguments)");
+    }
+
+    #[test]
+    fn placeholders_check_handles_urls_strings_raw_strings_and_block_comments() {
+        let root = crate::app::temp_dir("spec-placeholders").unwrap();
+        let app = root.join("demo");
+        new_app(&app, Some("demo")).unwrap();
+        std::fs::write(
+            app.join("src/main.rs"),
+            r##"fn helper<'a>(_s: &'a str) {}
+fn decoy() {
+    let _msg = "avoid todo!() and unimplemented!()";
+    let _raw = r#"todo!("raw")"#;
+    let _q = '"';
+    /* nested /* unimplemented!() */ todo!() */
+    helper("ok");
+}
+fn real() {
+    let _url = "https://example.com"; todo!()
+}
+"##,
+        )
+        .unwrap();
+        let check = placeholders_check(&app);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(!check.passed, "{check:?}");
+        assert_eq!(check.detail, "todo! or unimplemented! at src/main.rs:10");
     }
 }

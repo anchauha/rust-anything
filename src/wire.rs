@@ -110,6 +110,21 @@ fn is_value(rust: &str) -> bool {
     matches!(rust.trim(), "serde_json::Value" | "Value")
 }
 
+fn contains_value_ident(rust: &str) -> bool {
+    rust.split(|c: char| !c.is_alphanumeric() && c != '_')
+        .any(|word| word == "Value")
+}
+
+/// The standard float and its two canonical paths — not any type whose last segment happens to
+/// read `f64` (`my_mod::f64` is a different type).
+fn dyn_float(rust: &str) -> Option<&'static str> {
+    match rust.trim() {
+        "f64" | "std::primitive::f64" | "core::primitive::f64" => Some("f64"),
+        "f32" | "std::primitive::f32" | "core::primitive::f32" => Some("f32"),
+        _ => None,
+    }
+}
+
 /// A closure body: `r.f64()` stays as is, anything else is wrapped in `Ok(...)`.
 fn body(read: &str) -> String {
     match read.strip_suffix('?') {
@@ -146,16 +161,7 @@ pub fn rust_read(t: &Ty, rust: &str, schema: &str) -> Option<String> {
         // A JS number into a scalar float port reads the bits: `read_dyn` makes NaN, the
         // infinities and -0 into `{"$num": ...}`, which `from_value` refuses as an object, so
         // the port could not be called with a value the writer sends as a number.
-        // The standard float and its two canonical paths — not any type whose last segment
-        // happens to read `f64`: `my_mod::f64` is a different type, and reading the bits into it
-        // would not compile (review of #1846).
-        let spelled = rust.trim();
-        let scalar = match spelled {
-            "f64" | "std::primitive::f64" | "core::primitive::f64" => Some("f64"),
-            "f32" | "std::primitive::f32" | "core::primitive::f32" => Some("f32"),
-            _ => None,
-        };
-        if let Some(scalar) = scalar {
+        if let Some(scalar) = dyn_float(rust) {
             let read = if scalar == "f32" {
                 "wire::read_dyn_f32(r)?"
             } else {
@@ -170,7 +176,7 @@ pub fn rust_read(t: &Ty, rust: &str, schema: &str) -> Option<String> {
         );
     }
     let structural = rust_read_structural(t, rust, schema);
-    if structural.is_none() && rust.contains("Value") {
+    if structural.is_none() && contains_value_ident(rust) {
         return Some(format!(
             "serde_json::from_value(wire::read_value(r, {})?).map_err(|e| format!(\"TypeError: {{e}}\"))?",
             schema_ref(schema)
@@ -248,16 +254,14 @@ pub fn rust_write(t: &Ty, rust: &str, expr: &str, schema: &str, depth: usize) ->
         // `serde_json::to_value` turns NaN and the infinities into `Value::Null`, so a scalar
         // float whose declaration is only `unknown` goes over the wire as a number: JS then sees
         // NaN and ±Infinity, instead of `null` that `diff` blames on the port.
-        let spelled = rust.trim();
-        let scalar = spelled.rsplit("::").next().unwrap_or(spelled);
-        if matches!(scalar, "f64" | "f32") {
+        if dyn_float(rust).is_some() {
             return Some(format!("w.tag(4); w.f64(f64::from(*{expr}));"));
         }
         return Some(format!(
             "wire::write_dyn(w, &serde_json::to_value({expr}).map_err(|e| e.to_string())?);"
         ));
     }
-    if rust.contains("Value") {
+    if contains_value_ident(rust) {
         if let Some(code) = rust_write_structural(t, rust, expr, schema, depth) {
             return Some(code);
         }
@@ -1308,5 +1312,50 @@ mod tests {
             schema_expr(&floats),
             "wire::Schema::List(&wire::Schema::F64)"
         );
+    }
+
+    #[test]
+    fn custom_types_ending_in_value_or_qualified_f64_are_not_misread_or_written() {
+        // Custom port types containing `Value` as a substring must not route through `wire::read_value` /
+        // `wire::write_value`; when they do not fit structurally they fall back to JSON (`None`).
+        let strings = list(Ty::Str);
+        for custom in ["KeyValue", "Vec<MyValue>", "Option<ValueWrapper>"] {
+            assert!(rust_read(&strings, custom, "S").is_none(), "{custom}");
+            assert!(
+                rust_write(&strings, custom, "out", "S", 0).is_none(),
+                "{custom}"
+            );
+        }
+        // Genuine `Value` inside an unmatched container still routes through `read_value` / `write_value`.
+        assert!(
+            rust_read(&strings, "HashMap<String, Value>", "S")
+                .unwrap()
+                .contains("wire::read_value"),
+        );
+        assert!(
+            rust_write(
+                &strings,
+                "HashMap<String, serde_json::Value>",
+                "out",
+                "S",
+                0
+            )
+            .unwrap()
+            .contains("wire::write_value"),
+        );
+
+        // `my_mod::f64` / `my_mod::f32` under `Ty::Dyn` must be handled symmetrically by `rust_read`
+        // and `rust_write` (not treated as Rust's primitive float).
+        for custom_float in ["my_mod::f64", "my_mod::f32"] {
+            assert!(
+                rust_read(&Ty::Dyn, custom_float, "S")
+                    .unwrap()
+                    .contains("wire::read_dyn"),
+                "{custom_float}"
+            );
+            let write = rust_write(&Ty::Dyn, custom_float, "out", "S", 0).unwrap();
+            assert!(write.contains("wire::write_dyn"), "{custom_float}: {write}");
+            assert!(!write.contains("w.f64("), "{custom_float}: {write}");
+        }
     }
 }

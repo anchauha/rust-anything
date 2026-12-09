@@ -26,6 +26,7 @@ pub(crate) const SKIP_DIRS: &[&str] = &["node_modules", "target", "bin", "obj", 
 /// The module names a `.psd1` manifest lists under `RequiredModules`, as plain names or
 /// `@{ ModuleName = 'x'; ... }` entries.
 fn required_modules(text: &str) -> Vec<String> {
+    let text = super::without_bom(text);
     static ENTRY: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let entry = ENTRY.get_or_init(|| {
         regex::Regex::new(r#"(?i)ModuleName\s*=\s*['"]([^'"]+)['"]|['"]([^'"]+)['"]"#)

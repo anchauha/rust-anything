@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::lang::Lang;
 use crate::walk::Canonical;
 
 use super::{Family, Ledger, Obligation, SHOWN_UNRESOLVED};
@@ -339,14 +340,32 @@ impl Evidence {
 }
 
 /// The report for a human: one line per family, then the obligations without a case with their
-/// note and their candidate case.
+/// note and their candidate case. The command it suggests runs on the current directory.
 pub fn evidence_text(evidence: &Evidence) -> String {
     let mut out = String::new();
-    let _ = render(&mut out, evidence);
+    let _ = render(&mut out, evidence, None, None);
     out
 }
 
-fn render(out: &mut String, evidence: &Evidence) -> std::fmt::Result {
+/// [`evidence_text`] for the repository `repo`, given as the caller supplied it, and for the
+/// language `lang` when the caller chose one: the command it suggests names that path and that
+/// language, so it shows the same ledger from the same working directory.
+pub fn evidence_text_for(
+    evidence: &Evidence,
+    repo: impl AsRef<Path>,
+    lang: Option<Lang>,
+) -> String {
+    let mut out = String::new();
+    let _ = render(&mut out, evidence, Some(repo.as_ref()), lang);
+    out
+}
+
+fn render(
+    out: &mut String,
+    evidence: &Evidence,
+    repo: Option<&Path>,
+    lang: Option<Lang>,
+) -> std::fmt::Result {
     let s = &evidence.sources;
     writeln!(
         out,
@@ -395,22 +414,40 @@ fn render(out: &mut String, evidence: &Evidence) -> std::fmt::Result {
     writeln!(
         out,
         "{gap}{}",
-        summary(uncovered.len(), evidence.entries.len())
+        summary(uncovered.len(), evidence.entries.len(), repo, lang)
     )
 }
 
 /// The line that says how many obligations have no case. "0 of 0" would read like a pass, while
 /// nothing was checked, so no obligations at all is said in words.
-fn summary(uncovered: usize, total: usize) -> String {
+fn summary(uncovered: usize, total: usize, repo: Option<&Path>, lang: Option<Lang>) -> String {
     if total == 0 {
-        return NONE_LISTED.to_string();
+        return none_listed(repo, lang);
     }
     let verb = if uncovered == 1 { "has" } else { "have" };
     format!("{uncovered} of {total} obligations {verb} no recorded case")
 }
 
-const NONE_LISTED: &str = "No obligations were listed; run `rust-anything obligations` to see \
-                           which families could not be enumerated";
+/// The line for a ledger with no obligations, with the command that shows the families it could
+/// not enumerate: on `repo` when there is one, on the current directory otherwise, and with
+/// `--lang` spelled as the CLI accepts it when the caller chose `lang`.
+fn none_listed(repo: Option<&Path>, lang: Option<Lang>) -> String {
+    let target = repo.map_or_else(String::new, |repo| {
+        let rendered = if repo.to_string_lossy().starts_with('-') {
+            crate::app::cli_path(Path::new("./").join(repo))
+        } else {
+            crate::app::cli_path(repo)
+        };
+        format!(" {}", rendered)
+    });
+    let lang = lang
+        .and_then(|lang| clap::ValueEnum::to_possible_value(&lang))
+        .map_or_else(String::new, |value| format!(" --lang {}", value.get_name()));
+    format!(
+        "No obligations were listed; run `rust-anything obligations{target}{lang}` to see which \
+         families could not be enumerated"
+    )
+}
 
 /// The block `app record` prints after a recording: how many obligations have no case, the
 /// first ones, and where to find the candidates. One note line when the registry or the
@@ -426,7 +463,7 @@ pub fn after_record(repo: &Path) -> String {
         }
         Ok(ev) => {
             if ev.entries.is_empty() {
-                return format!("{NONE_LISTED}\n");
+                return format!("{}\n", none_listed(Some(repo), None));
             }
             let uncovered: Vec<&Entry> = ev.uncovered().collect();
             let mut out = format!(
@@ -619,6 +656,24 @@ mod tests {
             "Recorded cases for the obligations (1 CLI, 0 HTTP, 0 unit crates)\n\n\
              No obligations were listed; run `rust-anything obligations` to see which \
              families could not be enumerated\n"
+        );
+
+        let repo = crate::app::cli_path("../my app");
+        assert_eq!(
+            evidence_text_for(&evidence_of(Vec::new()), "../my app", None),
+            format!(
+                "Recorded cases for the obligations (1 CLI, 0 HTTP, 0 unit crates)\n\n\
+                 No obligations were listed; run `rust-anything obligations {repo}` to see \
+                 which families could not be enumerated\n"
+            )
+        );
+        assert_eq!(
+            evidence_text_for(&evidence_of(Vec::new()), "../my app", Some(Lang::Csharp)),
+            format!(
+                "Recorded cases for the obligations (1 CLI, 0 HTTP, 0 unit crates)\n\n\
+                 No obligations were listed; run `rust-anything obligations {repo} --lang \
+                 csharp` to see which families could not be enumerated\n"
+            )
         );
     }
 

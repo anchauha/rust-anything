@@ -69,6 +69,7 @@ const UI_MODULES: &[&str] = &["SwiftUI", "UIKit", "AppKit", "WatchKit"];
 
 /// Package names from `.package(url: ...)` and `.package(name: ...)` in a `Package.swift`.
 pub fn package_dependencies(manifest: &str) -> Vec<String> {
+    let manifest = super::without_bom(manifest);
     let mut out = Vec::new();
     for (i, _) in manifest.match_indices(".package(") {
         let rest = &manifest[i + ".package(".len()..];
@@ -101,8 +102,8 @@ fn is_test(rel: &str, name: &str) -> bool {
 }
 
 fn imports_ui(path: &Path) -> bool {
-    std::fs::read_to_string(path).is_ok_and(|text| {
-        text.lines().any(|l| {
+    std::fs::read_to_string(path).is_ok_and(|raw| {
+        super::without_bom(&raw).lines().any(|l| {
             let l = l.trim();
             l.strip_prefix("import ")
                 .or_else(|| l.strip_prefix("@testable import "))
@@ -580,6 +581,7 @@ pub struct SwiftSig {
     pub params: Vec<SwiftParam>,
     pub throws: bool,
     pub rethrows: bool,
+    pub thrown_type: Option<String>,
     pub is_async: bool,
     pub generic: bool,
     /// The result type as written; `Void` when there is none.
@@ -591,6 +593,7 @@ fn read_signature(function: Node, source: &str) -> Option<SwiftSig> {
     let mut params = Vec::new();
     let mut throws = false;
     let mut rethrows = false;
+    let mut thrown_type = None;
     let mut is_async = false;
     let mut generic = false;
     let mut ret = None;
@@ -657,6 +660,21 @@ fn read_signature(function: Node, source: &str) -> Option<SwiftSig> {
                     throws = true;
                 }
             }
+            "throws_clause" => {
+                throws = true;
+                let ty = child
+                    .child_by_field_name("type")
+                    .map(|t| {
+                        text(t, source)
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
+                    .unwrap_or_default();
+                if !ty.is_empty() {
+                    thrown_type = Some(ty);
+                }
+            }
             "->" => after_arrow = true,
             "type_constraints" => generic = true,
             _ if after_arrow && ret.is_none() && field == Some("name") => {
@@ -670,6 +688,7 @@ fn read_signature(function: Node, source: &str) -> Option<SwiftSig> {
         params,
         throws,
         rethrows,
+        thrown_type,
         is_async,
         generic,
         ret: ret.unwrap_or_else(|| "Void".into()),
@@ -768,6 +787,15 @@ fn function_export(path: &str, function: Node, source: &str) -> Option<ExportedF
     }
     if sig.rethrows {
         blocker.get_or_insert_with(|| "rethrows: takes a throwing closure".into());
+    }
+    if let Some(err) = sig
+        .thrown_type
+        .as_deref()
+        .filter(|t| !matches!(*t, "any Error" | "any Swift.Error"))
+    {
+        blocker.get_or_insert_with(|| {
+            format!("typed throws (`throws({err})`): the wrapper throws its own error type")
+        });
     }
     if has_attribute(function, source, "@objc") {
         blocker.get_or_insert_with(|| "is `@objc`: Objective-C callers bind it by selector".into());
@@ -1087,6 +1115,44 @@ func greet(_ name: String, note: String = "hi \(defaultWidth)") -> String { note
     }
 
     #[test]
+    fn blocks_typed_throws_functions() {
+        let src = "public enum ParseError: Error { case bad }\n\
+                   public func parse(_ text: String) throws(ParseError) -> Int { 1 }\n\
+                   public func genericErr(_ text: String) throws(any Error) -> Int { 1 }\n\
+                   public func qualifiedGenericErr(_ text: String) throws(any Swift.Error) -> Int { 1 }\n\
+                   public func untyped(_ text: String) throws -> Int { 1 }\n";
+        let out = exports("Sources/Lib/Parse.swift", src);
+        let parse_fn = out.iter().find(|f| f.name == "parse").unwrap();
+        assert!(
+            parse_fn
+                .blocker
+                .as_deref()
+                .is_some_and(|b| b.contains("throws(ParseError)")),
+            "{parse_fn:?}"
+        );
+        let sig = signature(parse_fn.prototype.as_deref().unwrap()).unwrap();
+        assert!(sig.throws);
+        assert_eq!(sig.thrown_type.as_deref(), Some("ParseError"));
+        assert_eq!(sig.ret, "Int");
+
+        let generic_err = out.iter().find(|f| f.name == "genericErr").unwrap();
+        assert_eq!(generic_err.blocker, None);
+        let generic_sig = signature(generic_err.prototype.as_deref().unwrap()).unwrap();
+        assert!(generic_sig.throws);
+
+        let qualified_err = out
+            .iter()
+            .find(|f| f.name == "qualifiedGenericErr")
+            .unwrap();
+        assert_eq!(qualified_err.blocker, None);
+        let qualified_sig = signature(qualified_err.prototype.as_deref().unwrap()).unwrap();
+        assert!(qualified_sig.throws);
+
+        let untyped = out.iter().find(|f| f.name == "untyped").unwrap();
+        assert_eq!(untyped.blocker, None);
+    }
+
+    #[test]
     fn a_long_chain_of_additions_is_read_once() {
         let terms = 20_000;
         let source = format!(
@@ -1209,5 +1275,29 @@ func greet(_ name: String, note: String = "hi \(defaultWidth)") -> String { note
             package_dependencies(manifest),
             ["swift-argument-parser", "swift-collections", "Local"]
         );
+    }
+
+    #[test]
+    fn discovers_ui_file_and_package_manifest_with_utf8_bom() {
+        let dir =
+            std::env::temp_dir().join(format!("rust-anything-swift-bom-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Sources")).unwrap();
+        std::fs::write(
+            dir.join("Package.swift"),
+            "\u{feff}let package = Package(name: \"Demo\", dependencies: [.package(name: \"Local\", path: \"../Local\")])",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("Sources/Screen.swift"),
+            "\u{feff}import SwiftUI\nstruct Screen {}\n",
+        )
+        .unwrap();
+
+        let ws = discover(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(ws.packages[0].deps, ["Local"]);
+        assert_eq!(ws.files[0].kind, FileKind::Ui);
     }
 }

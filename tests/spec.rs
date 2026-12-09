@@ -1,6 +1,8 @@
 mod common;
 
+use std::io::Write;
 use std::path::Path;
+use std::process::Stdio;
 
 use rust_anything::spec::{self, Standing};
 
@@ -308,6 +310,78 @@ fn new_rejects_cargo_reserved_binary_names_before_writing() {
             assert!(!dir.exists(), "new wrote to {}", dir.display());
         }
         assert!(spec::new_app(&dir, Some("my-tool")).is_ok());
+    }
+}
+
+fn mcp_new(cwd: &Path, arguments: serde_json::Value) -> serde_json::Value {
+    let mut child = common::cli()
+        .arg("mcp")
+        .current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let call = serde_json::json!({
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": { "name": "new", "arguments": arguments }
+    });
+    let mut stdin = child.stdin.take().unwrap();
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2025-06-18","capabilities":{{}},"clientInfo":{{"name":"test","version":"0"}}}}}}"#
+    )
+    .unwrap();
+    writeln!(stdin, "{call}").unwrap();
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    let reply = text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .find(|m| m["id"] == 2)
+        .expect("tools/call answered");
+    reply["result"].clone()
+}
+
+#[test]
+fn the_mcp_new_tool_in_an_empty_folder_names_the_app_after_it() {
+    let root = temp("mcp-new");
+    let sub = mcp_new(&root, serde_json::json!({ "dir": "sub-app" }));
+    assert_eq!(sub["isError"], false, "{sub}");
+    assert_eq!(sub["structuredContent"]["name"], "sub-app", "{sub}");
+    assert_eq!(sub["structuredContent"]["dir"], "sub-app", "{sub}");
+    assert!(root.join("sub-app").join("Cargo.toml").is_file());
+
+    let renamed = root.join("2fast");
+    std::fs::create_dir(&renamed).unwrap();
+    let named = mcp_new(&renamed, serde_json::json!({ "dir": ".", "name": "fast" }));
+    assert_eq!(named["isError"], false, "{named}");
+    assert_eq!(named["structuredContent"]["name"], "fast", "{named}");
+    let again = mcp_new(&renamed, serde_json::json!({ "dir": "." }));
+    assert_eq!(again["isError"], true, "{again}");
+    let refusal = again["content"][0]["text"].as_str().unwrap();
+    assert!(refusal.contains("has files"), "{refusal}");
+
+    let cli_app = root.join("cli-tool");
+    std::fs::create_dir(&cli_app).unwrap();
+    let cli = common::cli()
+        .args(["new", ".", "--json"])
+        .current_dir(&cli_app)
+        .output()
+        .unwrap();
+    assert!(cli.status.success(), "{cli:?}");
+    let json: serde_json::Value = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(json["name"], "cli-tool", "{json}");
+
+    for (folder, dir) in [("my-tool", "."), ("dot-slash", "./")] {
+        let app = root.join(folder);
+        std::fs::create_dir(&app).unwrap();
+        let made = mcp_new(&app, serde_json::json!({ "dir": dir }));
+        assert_eq!(made["isError"], false, "{dir}: {made}");
+        assert_eq!(made["structuredContent"]["name"], folder, "{made}");
+        assert_eq!(made["structuredContent"]["dir"], dir, "{made}");
+        let cargo = std::fs::read_to_string(app.join("Cargo.toml")).unwrap();
+        assert!(cargo.contains(&format!("name = \"{folder}\"")), "{cargo}");
     }
 }
 

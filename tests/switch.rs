@@ -904,6 +904,122 @@ fn the_python_shadow_reports_the_keyword_arguments_of_a_mismatching_call() {
 }
 
 #[test]
+fn the_python_shadow_counts_an_empty_write_it_cannot_compare() {
+    let Some(python) = common::python() else {
+        return;
+    };
+    let root = scratch("shadow-empty-write", "python");
+    std::fs::write(
+        root.join("quiet.py"),
+        "import sys\n\n\ndef whisper(s: str) -> str:\n    sys.stdout.write('')\n    return s\n",
+    )
+    .unwrap();
+    let crate_dir = bridged(&root, "quiet.py", "quiet-rs", &[]);
+    let package = crate_dir.join("python/quiet_rs");
+    std::fs::create_dir_all(&package).unwrap();
+    // The port writes nothing, so the text matches; the empty write a caller's replaced
+    // stream would see cannot be compared, and the shadow counts it instead of passing it
+    // in silence.
+    std::fs::write(
+        package.join("__init__.py"),
+        "def whisper(s):\n    return s\n",
+    )
+    .unwrap();
+    let shadow = rust_anything::shadow::shadow(&crate_dir, None).unwrap();
+    let script = "import json, sys\n\
+                  sys.path.insert(0, sys.argv[1])\n\
+                  import quiet_shadow as s\n\
+                  print(json.dumps({'out': s.whisper('x'), 'stats': s.stats}))\n";
+    let mut cmd = Command::new(python);
+    cmd.args(["-c", script])
+        .arg(shadow.path.parent().unwrap())
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .env_remove("RUST_ANYTHING_MODE");
+    let report: serde_json::Value = serde_json::from_str(&run(&mut cmd)).unwrap();
+    assert_eq!(report["out"], "x");
+    assert_eq!(report["stats"]["mismatches"], 0, "{report}");
+    assert_eq!(report["stats"]["uncompared_empty_writes"], 1, "{report}");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn the_python_shadow_counts_an_empty_write_when_the_arguments_cannot_be_copied() {
+    let Some(python) = common::python() else {
+        return;
+    };
+    let root = scratch("shadow-empty-write-nocopy", "python");
+    // Two empty writes in one call: the statistic counts the call once. The argument refuses
+    // deepcopy, so the port is never run on it — but the empty write was still captured.
+    std::fs::write(
+        root.join("quiet.py"),
+        "import sys\n\n\nclass Bad(str):\n    def __deepcopy__(self, memo):\n        raise RuntimeError('no copy')\n\n\ndef whisper(s: str) -> str:\n    sys.stdout.write('')\n    sys.stdout.write('')\n    return s\n",
+    )
+    .unwrap();
+    let crate_dir = bridged(&root, "quiet.py", "quiet-rs", &[]);
+    let package = crate_dir.join("python/quiet_rs");
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(
+        package.join("__init__.py"),
+        "def whisper(s):\n    return s\n",
+    )
+    .unwrap();
+    let shadow = rust_anything::shadow::shadow(&crate_dir, None).unwrap();
+    let script = "import json, sys\n\
+                  sys.path.insert(0, sys.argv[1])\n\
+                  import quiet_shadow as s\n\
+                  from quiet import Bad\n\
+                  print(json.dumps({'out': s.whisper(Bad('x')), 'stats': s.stats}))\n";
+    let mut cmd = Command::new(python);
+    cmd.args(["-c", script])
+        .arg(shadow.path.parent().unwrap())
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .env_remove("RUST_ANYTHING_MODE");
+    let report: serde_json::Value = serde_json::from_str(&run(&mut cmd)).unwrap();
+    assert_eq!(report["out"], "x");
+    assert_eq!(report["stats"]["calls"], 0, "{report}");
+    assert_eq!(report["stats"]["uncompared_empty_writes"], 1, "{report}");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn the_python_shadow_empty_write_warning_survives_a_closed_stderr() {
+    let Some(python) = common::python() else {
+        return;
+    };
+    let root = scratch("shadow-empty-write-closed-stderr", "python");
+    std::fs::write(
+        root.join("quiet.py"),
+        "import sys\n\n\ndef whisper(s: str) -> str:\n    sys.stdout.write('')\n    return s\n",
+    )
+    .unwrap();
+    let crate_dir = bridged(&root, "quiet.py", "quiet-rs", &[]);
+    let package = crate_dir.join("python/quiet_rs");
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(
+        package.join("__init__.py"),
+        "def whisper(s):\n    return s\n",
+    )
+    .unwrap();
+    let shadow = rust_anything::shadow::shadow(&crate_dir, None).unwrap();
+    // Writing the warning to a closed sys.stderr fails; the call still answers and compares.
+    let script = "import json, sys\n\
+                  sys.path.insert(0, sys.argv[1])\n\
+                  import quiet_shadow as s\n\
+                  sys.stderr.close()\n\
+                  print(json.dumps({'out': s.whisper('x'), 'stats': s.stats}))\n";
+    let mut cmd = Command::new(python);
+    cmd.args(["-c", script])
+        .arg(shadow.path.parent().unwrap())
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .env_remove("RUST_ANYTHING_MODE");
+    let report: serde_json::Value = serde_json::from_str(&run(&mut cmd)).unwrap();
+    assert_eq!(report["out"], "x");
+    assert_eq!(report["stats"]["mismatches"], 0, "{report}");
+    assert_eq!(report["stats"]["uncompared_empty_writes"], 1, "{report}");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn the_python_shadow_reports_keyword_arguments_of_methods_and_constructors_too() {
     let Some(python) = common::python() else {
         return;

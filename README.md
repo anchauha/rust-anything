@@ -162,7 +162,7 @@ Rust is not automatically faster. A small function called across a bridge one ca
 | `rust-anything record <crate>` | Record what the original returns, throws and prints (`--inputs`, `--from-tests`, `--pin-clock`) |
 | `rust-anything explore <crate>` | Every state a class reaches, each by its shortest call sequence (`--dot` draws the graph) |
 | `rust-anything diff <crate>` | Replay every recorded case against the Rust module |
-| `rust-anything bench <crate>` | Time the original and Rust on the recorded cases, bridge included |
+| `rust-anything bench <crate>` | Time the original and Rust on the recorded cases, bridge included; names the load average and Node version and warns when either is off |
 | `rust-anything fuzz <crate>` | Fresh inputs through both sides: what the recording did not cover |
 | `rust-anything gate <crate>` | The definition of done |
 | `rust-anything selftest` | Plant wrong ports in a scratch folder and check that `diff` and `gate` refuse each |
@@ -173,6 +173,7 @@ Rust is not automatically faster. A small function called across a bridge one ca
 | `rust-anything result <id>` | Read part of a result too large to give whole (`--detail summary` or `auto` keeps it), by JSON pointer, `--match` and pages |
 | `rust-anything rules <repo> --add "<rule>"` | Behavior you corrected, kept by every later port |
 | `rust-anything map <repo>` | Every unit, its crate, cases and last diff |
+| `rust-anything cases <crate>` | Per function: cases, share that threw, top errors; `--stats` adds value kinds per argument and result |
 | `rust-anything log <repo>` | Every switch on or off, wire, lift and gate result, from `rust/audit.jsonl` |
 | `rust-anything setup` / `doctor` / `mcp` | Install for agents, check runtimes, MCP server |
 

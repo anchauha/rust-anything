@@ -405,6 +405,122 @@ fn python_a_port_that_mutates_and_prints_like_the_original_passes() {
 }
 
 #[test]
+fn python_an_empty_write_is_recorded_and_named_in_diff() {
+    if common::python().is_none() {
+        return;
+    }
+    // The original writes only an empty string: the text alone would record like a call that
+    // never wrote, so the write itself is kept, and `diff` names it rather than passing it
+    // in silence. The port writes nothing, which a `stdout` string cannot tell apart.
+    let source = PY_SOURCE.replace(
+        "def shout(s: str) -> str:\n    print(s)\n    return s.upper()",
+        "def shout(s: str) -> str:\n    print('', end='')\n    return s.upper()",
+    );
+    assert_ne!(source, PY_SOURCE, "the shout body moved");
+    let p = project("py-empty-write", "m.py", &source, None, Lang::Python);
+    let cases = record(&p, PY_INPUTS);
+    let shouted = case_of(&cases, "shout", 0);
+    assert_eq!(shouted["stdout"], "", "{shouted}");
+    assert_eq!(shouted["stdout_empty"], true, "{shouted}");
+    assert!(case_of(&cases, "total", 0).get("stdout_empty").is_none());
+    let faithful = PY_FAITHFUL.replace("    sys.stdout.write(s + '\\n')\n", "");
+    assert_ne!(faithful, PY_FAITHFUL, "the stand-in body moved");
+    py_stand_in(&p, &faithful);
+    let outcome = diff(&p);
+    assert_eq!(outcome.failed, 0, "{:#?}", outcome.mismatches);
+    assert_eq!(outcome.empty_writes, 1, "{outcome:?}");
+    let note = outcome
+        .notes
+        .iter()
+        .find(|n| n.contains("sys.stdout.write"))
+        .unwrap_or_else(|| panic!("no note about the empty write: {:?}", outcome.notes));
+    assert!(note.contains("1 case"), "{note}");
+}
+
+#[test]
+fn python_an_empty_write_beside_printed_text_is_recorded_too() {
+    if common::python().is_none() {
+        return;
+    }
+    // The empty write comes before the printed text, so `stdout` holds the text alone: the
+    // write is kept beside it, and `diff` names it even though the text matches.
+    let source = format!(
+        "import sys\n{}",
+        PY_SOURCE.replace(
+            "def shout(s: str) -> str:\n    print(s)\n    return s.upper()",
+            "def shout(s: str) -> str:\n    sys.stdout.write('')\n    print(s)\n    return s.upper()",
+        )
+    );
+    assert_ne!(
+        source,
+        format!("import sys\n{PY_SOURCE}"),
+        "the shout body moved"
+    );
+    let p = project("py-empty-write-mixed", "m.py", &source, None, Lang::Python);
+    let cases = record(&p, PY_INPUTS);
+    let shouted = case_of(&cases, "shout", 0);
+    assert_eq!(shouted["stdout"], "hi\n", "{shouted}");
+    assert_eq!(shouted["stdout_empty"], true, "{shouted}");
+    py_stand_in(&p, PY_FAITHFUL);
+    let outcome = diff(&p);
+    assert_eq!(outcome.failed, 0, "{:#?}", outcome.mismatches);
+    assert_eq!(outcome.empty_writes, 1, "{outcome:?}");
+    assert!(
+        outcome.notes.iter().any(|n| n.contains("sys.stdout.write")),
+        "no note about the empty write: {:?}",
+        outcome.notes
+    );
+}
+
+#[test]
+fn python_stdout_keeps_a_lone_surrogate_as_replacement_text() {
+    if common::python().is_none() {
+        return;
+    }
+    let source = PY_SOURCE.replace(
+        "def shout(s: str) -> str:\n    print(s)\n    return s.upper()",
+        "def shout(kind: str) -> None:\n    import sys\n    text = {'raw': chr(0xdfff), 'literal': r'\\udfff', 'empty': ''}[kind]\n    sys.stdout.write(text)",
+    );
+    let p = project("py-surrogate-stdout", "m.py", &source, None, Lang::Python);
+    let inputs = concat!(
+        r#"{"fn":"shout","args":["raw"]}"#,
+        "\n",
+        r#"{"fn":"shout","args":["literal"]}"#,
+        "\n",
+        r#"{"fn":"shout","args":["empty"]}"#,
+        "\n",
+    );
+    let cases = record(&p, inputs);
+    assert_eq!(cases.lines().count(), 3, "{cases}");
+    assert_eq!(case_of(&cases, "shout", 0)["stdout"], "\u{fffd}", "{cases}");
+    assert_eq!(case_of(&cases, "shout", 1)["stdout"], r"\udfff");
+    assert_eq!(case_of(&cases, "shout", 2)["stdout"], "", "{cases}");
+    assert_eq!(case_of(&cases, "shout", 2)["stdout_empty"], true, "{cases}");
+
+    py_stand_in(
+        &p,
+        "import sys\ndef shout(kind):\n    text = {'raw': r'\\udfff', 'literal': r'\\udfff', 'empty': ''}[kind]\n    sys.stdout.write(text)\n",
+    );
+    let literal_for_raw = diff(&p);
+    assert_eq!(
+        (literal_for_raw.passed, literal_for_raw.failed),
+        (2, 1),
+        "{literal_for_raw:?}"
+    );
+
+    py_stand_in(
+        &p,
+        "import sys\ndef shout(kind):\n    text = {'raw': chr(0xfffd), 'literal': r'\\udfff', 'empty': ''}[kind]\n    sys.stdout.write(text)\n",
+    );
+    let well_formed = diff(&p);
+    assert_eq!(
+        (well_formed.passed, well_formed.failed),
+        (3, 0),
+        "{well_formed:?}"
+    );
+}
+
+#[test]
 fn python_diff_distinguishes_bool_from_equal_int_in_a_mutated_argument() {
     if common::python().is_none() {
         return;

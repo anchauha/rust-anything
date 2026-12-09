@@ -118,7 +118,7 @@ fn read_package(root: &Path, dir: &str) -> Package {
     let mut name = None;
     let mut deps = Vec::new();
     if let Ok(text) = std::fs::read_to_string(root.join(join("pyproject.toml")))
-        && let Ok(doc) = text.parse::<toml_edit::DocumentMut>()
+        && let Ok(doc) = super::without_bom(&text).parse::<toml_edit::DocumentMut>()
     {
         name = doc
             .get("project")
@@ -230,7 +230,7 @@ fn setup_cfg_requirements(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut in_options = false;
     let mut in_install_requires = false;
-    for raw in text.lines() {
+    for raw in super::without_bom(text).lines() {
         let trimmed = raw.trim();
         if trimmed.is_empty() || trimmed.starts_with(['#', ';']) {
             continue;
@@ -270,7 +270,7 @@ fn setup_cfg_requirements(text: &str) -> Vec<String> {
 
 /// String literals inside `install_requires=[...]` of a `setup(...)` call in `setup.py`.
 fn setup_py_requirements(raw: &str) -> Vec<String> {
-    let source = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    let source = super::without_bom(raw);
     let Some(tree) = syntax::parse(&language(), source) else {
         return Vec::new();
     };
@@ -334,7 +334,7 @@ fn requirements_from(
         return;
     };
     let dir = key.parent().unwrap_or(Path::new(""));
-    for line in text.lines() {
+    for line in super::without_bom(&text).lines() {
         let line = line.trim();
         if let Some(rest) = line
             .strip_prefix("--requirement")
@@ -370,11 +370,21 @@ fn normalized_name(name: &str) -> String {
 // ---- scanning --------------------------------------------------------------------------------
 
 /// The names `from module import *` binds that `scan` reads the environment or the machine by.
-const READ_BY_NAME: [(&str, &str); 4] = [
+const READ_BY_NAME: &[(&str, &str)] = &[
     ("os", "environ"),
+    ("os", "getpid"),
+    ("os", "getlogin"),
+    ("os", "getuid"),
+    ("os", "getgid"),
+    ("os", "cpu_count"),
     ("os.path", "expanduser"),
+    ("os.path", "abspath"),
     ("pathlib", "Path"),
     ("socket", "gethostname"),
+    ("getpass", "getuser"),
+    ("tempfile", "gettempdir"),
+    ("multiprocessing", "cpu_count"),
+    ("platform", "node"),
 ];
 
 /// Local names of imported modules and functions, to the dotted name they have in their module:
@@ -409,7 +419,7 @@ fn import_aliases(root: Node, source: &str) -> HashMap<String, String> {
                 .iter()
                 .any(|c| c.kind() == "wildcard_import")
             {
-                for (from, name) in READ_BY_NAME {
+                for &(from, name) in READ_BY_NAME {
                     if module == from {
                         out.insert(name.to_string(), format!("{from}.{name}"));
                     }
@@ -579,9 +589,11 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
                 | "datetime.datetime.utcnow"
                 | "datetime.datetime.today"
                 | "datetime.date.today"
-                | "uuid.uuid4"
                 | "os.urandom" => add(&mut facts, Risk::ClockAndRandom, node),
-                _ if callee.starts_with("random.") || callee.starts_with("secrets.") => {
+                _ if callee.starts_with("random.")
+                    || callee.starts_with("secrets.")
+                    || callee.starts_with("uuid.uuid") =>
+                {
                     add(&mut facts, Risk::ClockAndRandom, node);
                 }
                 "set" | "frozenset" if !only_tested(node) => {
@@ -618,10 +630,23 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
                     }
                 }
                 // `os.environ` itself is read below, however it is used.
-                "os.getenv" | "os.getcwd" | "getenv" | "os.path.expanduser"
-                | "pathlib.Path.home" | "pathlib.Path.cwd" | "socket.gethostname" => {
-                    add(&mut facts, Risk::SharedState, node)
-                }
+                "os.getenv"
+                | "os.getcwd"
+                | "getenv"
+                | "os.path.expanduser"
+                | "os.path.abspath"
+                | "os.getpid"
+                | "os.getlogin"
+                | "os.getuid"
+                | "os.getgid"
+                | "os.cpu_count"
+                | "getpass.getuser"
+                | "tempfile.gettempdir"
+                | "multiprocessing.cpu_count"
+                | "platform.node"
+                | "pathlib.Path.home"
+                | "pathlib.Path.cwd"
+                | "socket.gethostname" => add(&mut facts, Risk::SharedState, node),
                 _ if callee.ends_with(".find")
                     || callee.ends_with(".index")
                     || callee.ends_with(".rfind") =>
@@ -926,8 +951,8 @@ fn has_folder(top: &str, index: &HashMap<&str, usize>, paths: &PathIndex) -> boo
     paths.dir_names.contains(top)
 }
 
-// The version-agnostic list includes Python 3.12 modules removed in 3.13;
-// imports of their backports can therefore also resolve as stdlib.
+// The version-agnostic list includes Python 3 stdlib modules removed across 3.8–3.13;
+// imports of them or their backports therefore still resolve as stdlib.
 const STDLIB: &[&str] = &[
     "__future__",
     "__main__",
@@ -958,6 +983,7 @@ const STDLIB: &[&str] = &[
     "_datetime",
     "_dbm",
     "_decimal",
+    "_dummy_thread",
     "_elementtree",
     "_frozen_importlib",
     "_frozen_importlib_external",
@@ -1025,12 +1051,15 @@ const STDLIB: &[&str] = &[
     "argparse",
     "array",
     "ast",
+    "asynchat",
     "asyncio",
+    "asyncore",
     "atexit",
     "audioop",
     "base64",
     "bdb",
     "binascii",
+    "binhex",
     "bisect",
     "builtins",
     "bz2",
@@ -1063,7 +1092,9 @@ const STDLIB: &[&str] = &[
     "decimal",
     "difflib",
     "dis",
+    "distutils",
     "doctest",
+    "dummy_threading",
     "email",
     "encodings",
     "ensurepip",
@@ -1074,6 +1105,7 @@ const STDLIB: &[&str] = &[
     "filecmp",
     "fileinput",
     "fnmatch",
+    "formatter",
     "fractions",
     "ftplib",
     "functools",
@@ -1094,6 +1126,7 @@ const STDLIB: &[&str] = &[
     "idlelib",
     "imaplib",
     "imghdr",
+    "imp",
     "importlib",
     "inspect",
     "io",
@@ -1106,6 +1139,7 @@ const STDLIB: &[&str] = &[
     "locale",
     "logging",
     "lzma",
+    "macpath",
     "mailbox",
     "mailcap",
     "marshal",
@@ -1128,6 +1162,7 @@ const STDLIB: &[&str] = &[
     "optparse",
     "os",
     "ossaudiodev",
+    "parser",
     "pathlib",
     "pdb",
     "pickle",
@@ -1167,6 +1202,7 @@ const STDLIB: &[&str] = &[
     "shutil",
     "signal",
     "site",
+    "smtpd",
     "smtplib",
     "sndhdr",
     "socket",
@@ -1184,6 +1220,7 @@ const STDLIB: &[&str] = &[
     "struct",
     "subprocess",
     "sunau",
+    "symbol",
     "symtable",
     "sys",
     "sysconfig",
@@ -2215,8 +2252,20 @@ mod tests {
             "bdb",
             "graphlib",
             "_thread",
+            "_dummy_thread",
             "telnetlib",
             "cgi",
+            "asynchat",
+            "asyncore",
+            "binhex",
+            "distutils",
+            "dummy_threading",
+            "formatter",
+            "imp",
+            "macpath",
+            "parser",
+            "smtpd",
+            "symbol",
         ] {
             assert!(
                 matches!(resolve("main.py", module, &index, &ws), Resolution::Stdlib),
@@ -2297,6 +2346,30 @@ mod tests {
             Resolution::External(name) => assert_eq!(name, "yaml"),
             _ => panic!("yaml: not external"),
         }
+    }
+
+    #[test]
+    fn reads_python_manifests_with_utf8_bom() {
+        let root = std::env::temp_dir().join(format!("ra-py-bom-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("pyproject.toml"),
+            "\u{feff}[project]\nname = \"demo-pkg\"\ndependencies = [\"httpx>=0.27\"]\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("requirements.txt"), "\u{feff}requests>=2.31\n").unwrap();
+        std::fs::write(
+            root.join("setup.cfg"),
+            "\u{feff}[options]\ninstall_requires =\n    click>=8.0\n",
+        )
+        .unwrap();
+        let ws = discover(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(ws.packages[0].name, "demo-pkg");
+        assert!(ws.packages[0].deps.contains(&"httpx".to_string()));
+        assert!(ws.packages[0].deps.contains(&"requests".to_string()));
+        assert!(ws.packages[0].deps.contains(&"click".to_string()));
     }
 
     /// The scans `has_folder` and `module_elsewhere` replaced, as they were.
@@ -2893,6 +2966,50 @@ mod tests {
             (
                 "import socket as s\ndef f():\n    return s.gethostname()\n",
                 Risk::SharedState,
+            ),
+            (
+                "import os\ndef f():\n    return os.getpid()\n",
+                Risk::SharedState,
+            ),
+            (
+                "from getpass import getuser\ndef f():\n    return getuser()\n",
+                Risk::SharedState,
+            ),
+            (
+                "import tempfile\ndef f():\n    return tempfile.gettempdir()\n",
+                Risk::SharedState,
+            ),
+            (
+                "import os\ndef f():\n    return os.getlogin()\n",
+                Risk::SharedState,
+            ),
+            (
+                "import os\ndef f():\n    return os.getuid()\n",
+                Risk::SharedState,
+            ),
+            (
+                "import os\ndef f():\n    return os.getgid()\n",
+                Risk::SharedState,
+            ),
+            (
+                "import os\ndef f():\n    return os.cpu_count()\n",
+                Risk::SharedState,
+            ),
+            (
+                "import multiprocessing\ndef f():\n    return multiprocessing.cpu_count()\n",
+                Risk::SharedState,
+            ),
+            (
+                "import platform\ndef f():\n    return platform.node()\n",
+                Risk::SharedState,
+            ),
+            (
+                "import os\ndef f(p):\n    return os.path.abspath(p)\n",
+                Risk::SharedState,
+            ),
+            (
+                "import uuid\ndef f():\n    return uuid.uuid1()\n",
+                Risk::ClockAndRandom,
             ),
         ];
         for (code, risk) in cases {

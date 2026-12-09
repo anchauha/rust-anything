@@ -171,32 +171,44 @@ pub fn line_close(expected: &str, actual: &str, tolerance: f64) -> bool {
 
 /// A diff outcome with the mismatches that are within the tolerance counted as passed.
 pub fn apply(
-    mut outcome: crate::harness::DiffOutcome,
+    outcome: crate::harness::DiffOutcome,
     tolerance: f64,
     ignore_key_order: bool,
 ) -> crate::harness::DiffOutcome {
-    let before = outcome.mismatches.len();
-    outcome.mismatches.retain(|m| {
-        let expected = &m["expected"];
-        let actual = &m["actual"];
+    apply_with(outcome, |expected, actual| {
+        values_close_with_order(expected, actual, tolerance, ignore_key_order)
+    })
+}
+
+pub(crate) fn apply_go(
+    outcome: crate::harness::DiffOutcome,
+    tolerance: f64,
+    ignore_key_order: bool,
+) -> crate::harness::DiffOutcome {
+    apply_with(outcome, |expected, actual| {
         if let Some(panic) = actual.get("panic").and_then(Value::as_str) {
             // Go's driver matches panics at the Go boundary without comparing the message.
             if panic.contains("Rust panic:") {
-                return true;
+                return false;
             }
             if let Some(message) = expected.get("panic").filter(|value| value.is_string()) {
                 let mut comparable = actual.clone();
                 comparable["panic"] = message.clone();
-                return !values_close_with_order(
-                    expected,
-                    &comparable,
-                    tolerance,
-                    ignore_key_order,
-                );
+                return values_close_with_order(expected, &comparable, tolerance, ignore_key_order);
             }
         }
-        !values_close_with_order(expected, actual, tolerance, ignore_key_order)
-    });
+        values_close_with_order(expected, actual, tolerance, ignore_key_order)
+    })
+}
+
+fn apply_with(
+    mut outcome: crate::harness::DiffOutcome,
+    compare: impl Fn(&Value, &Value) -> bool,
+) -> crate::harness::DiffOutcome {
+    let before = outcome.mismatches.len();
+    outcome
+        .mismatches
+        .retain(|m| !compare(&m["expected"], &m["actual"]));
     let forgiven = before - outcome.mismatches.len();
     outcome.passed += forgiven;
     outcome.failed = outcome.failed.saturating_sub(forgiven);
@@ -310,6 +322,24 @@ mod tests {
     }
 
     #[test]
+    fn generic_tolerance_compares_panic_fields_as_plain_strings() {
+        let outcome = crate::harness::DiffOutcome {
+            total: 2,
+            failed: 2,
+            mismatches: vec![
+                json!({"expected": {"panic": "first", "value": 1.25},
+                       "actual": {"panic": "second", "value": 1.2500000001}}),
+                json!({"expected": {"panic": "Rust panic: text", "value": 1.25},
+                       "actual": {"panic": "Rust panic: text", "value": 1.2500000001}}),
+            ],
+            ..Default::default()
+        };
+        let out = apply(outcome, 1e-9, true);
+        assert_eq!((out.passed, out.failed), (1, 1));
+        assert_eq!(out.mismatches[0]["actual"]["panic"], "second");
+    }
+
+    #[test]
     fn go_panic_effects_can_match_within_tolerance_but_rust_panics_cannot() {
         let outcome = crate::harness::DiffOutcome {
             total: 4,
@@ -326,7 +356,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        let out = apply(outcome, 1e-9, true);
+        let out = apply_go(outcome, 1e-9, true);
         assert_eq!((out.passed, out.failed), (1, 3));
         assert_eq!(out.mismatches[0]["actual"]["args_after"], json!([[1.26]]));
         assert_eq!(out.mismatches[0]["actual"]["panic"], "port");

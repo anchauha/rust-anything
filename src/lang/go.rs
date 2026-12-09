@@ -24,7 +24,7 @@ pub(crate) const SKIP_DIRS: &[&str] = &["vendor", "testdata", "node_modules", "t
 
 /// The first value on a single-line go.mod directive.
 pub(crate) fn mod_directive<'a>(go_mod: &'a str, directive: &str) -> Option<&'a str> {
-    go_mod.lines().find_map(|line| {
+    super::without_bom(go_mod).lines().find_map(|line| {
         let mut words = line.split_whitespace();
         if words.next()? != directive {
             return None;
@@ -41,7 +41,7 @@ pub fn module_path(go_mod: &str) -> Option<String> {
 fn requirements(go_mod: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut in_block = false;
-    for line in go_mod.lines() {
+    for line in super::without_bom(go_mod).lines() {
         let line = line.trim();
         if line.starts_with("require (") {
             in_block = true;
@@ -93,11 +93,12 @@ pub fn discover(root: &Path) -> Result<Workspace> {
             .map_or(String::new(), |(d, _)| d.to_string());
         if name == "go.mod" {
             let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
+            let text = super::without_bom(&text);
             modules.push(Package {
-                name: module_path(&text).unwrap_or_else(|| dir.clone()),
+                name: module_path(text).unwrap_or_else(|| dir.clone()),
                 src_root: dir.clone(),
                 dir,
-                deps: requirements(&text),
+                deps: requirements(text),
                 dev_deps: Vec::new(),
                 namespaces: Vec::new(),
             });
@@ -654,11 +655,18 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
 
 /// The package clause of a Go file.
 pub fn package_name(source: &str) -> Option<String> {
-    source.lines().find_map(|l| {
-        l.trim()
-            .strip_prefix("package ")
-            .map(|p| p.split_whitespace().next().unwrap_or("").to_string())
-    })
+    let source = super::without_bom(source);
+    let tree = syntax::parse(&language(), source)?;
+    named_children(tree.root_node())
+        .into_iter()
+        .find(|n| n.kind() == "package_clause")
+        .and_then(|n| {
+            named_children(n)
+                .into_iter()
+                .find(|c| c.kind() == "package_identifier")
+        })
+        .map(|n| text(n, source).to_string())
+        .filter(|name| !name.is_empty())
 }
 
 /// The `type` declarations named `names`, as written, from the given sources.
@@ -1216,5 +1224,31 @@ func Echo(p Point) Point { return p }"#,
         assert_eq!(unquote(r#""caf\u00e9""#), None);
         assert_eq!(unquote(r#""\x41""#), None);
         assert_eq!(unquote(r#""\101""#), None);
+    }
+
+    #[test]
+    fn package_name_ignores_comments_and_handles_tabs_and_bom() {
+        assert_eq!(
+            package_name("/*\npackage docs explains things.\n*/\npackage realpkg\n").as_deref(),
+            Some("realpkg")
+        );
+        assert_eq!(
+            package_name("// package comment\n\u{feff}package /* note */ actual\n").as_deref(),
+            Some("actual")
+        );
+        assert_eq!(
+            package_name("\u{feff}package\ttabbed\n").as_deref(),
+            Some("tabbed")
+        );
+    }
+
+    #[test]
+    fn reads_go_mod_with_utf8_bom() {
+        let bom_mod = "\u{feff}module example.com/demo\n\nrequire example.com/dep v1.0.0\n";
+        assert_eq!(module_path(bom_mod).as_deref(), Some("example.com/demo"));
+        assert_eq!(
+            requirements("\u{feff}require example.com/dep v1.0.0\n"),
+            ["example.com/dep"]
+        );
     }
 }

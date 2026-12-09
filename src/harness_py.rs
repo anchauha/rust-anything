@@ -289,6 +289,20 @@ import time
 
 BIG = 2 ** 53
 
+# The keys `enc` writes as markers, and the two-key shapes it writes for objects. A dict that reads
+# like one of them is written under `{"$object": ...}`, so `dec` and the bridge do not take it for
+# the value the marker stands for (a MongoDB `{"$set": {...}}` update is not a set).
+MARKERS = frozenset((
+    "$bytes", "$codepoints", "$complex", "$cycle", "$date", "$datetime", "$decimal", "$dict",
+    "$float", "$fraction", "$int", "$num", "$numpy", "$object", "$path", "$range", "$repr", "$set",
+    "$time", "$timedelta", "$tuple", "$undefined", "$utf16", "$uuid",
+))
+MARKER_PAIRS = (frozenset(("$object", "attrs")), frozenset(("$repr", "text")))
+
+
+def marker_shaped(keys):
+    return (len(keys) == 1 and keys[0] in MARKERS) or frozenset(keys) in MARKER_PAIRS
+
 
 def enc(v, stack=()):
     if v is None or isinstance(v, bool):
@@ -332,7 +346,8 @@ def enc(v, stack=()):
     if isinstance(v, dict):
         keys = [enc(k, stack) for k in v]
         if all(isinstance(k, str) for k in keys):
-            return {k: enc(x, stack) for k, x in zip(keys, v.values())}
+            plain = {k: enc(x, stack) for k, x in zip(keys, v.values())}
+            return {"$object": plain} if marker_shaped(keys) else plain
         return {"$dict": [[k, enc(x, stack)] for k, x in zip(keys, v.values())]}
     by_value = standard_value(v, stack)
     if by_value is not None:
@@ -358,6 +373,11 @@ def enc_str(v):
             return {"$codepoints": [ord(c) for c in v]}
         return {"$utf16": [int.from_bytes(raw[i:i + 2], "little") for i in range(0, len(raw), 2)]}
     return v
+
+
+def well_formed_text(v):
+    # As JS's `toWellFormed`: join surrogate pairs and replace each lone surrogate with U+FFFD.
+    return v.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
 
 
 def standard_value(v, stack):
@@ -417,6 +437,8 @@ def dec(v):
             return pathlib.Path(inner)
         if key == "$dict":
             return {dec(k): dec(x) for k, x in inner}
+        if key == "$object" and isinstance(inner, dict):
+            return {k: dec(x) for k, x in inner.items()}
         if key == "$utf16" and isinstance(inner, list) and all(isinstance(u, int) and not isinstance(u, bool) and 0 <= u <= 0xFFFF for u in inner):
             return b"".join(u.to_bytes(2, "little") for u in inner).decode("utf-16-le", "surrogatepass")
         if key == "$codepoints" and isinstance(inner, list) and all(isinstance(c, int) and not isinstance(c, bool) and 0 <= c <= 0x10FFFF for c in inner):
@@ -542,7 +564,11 @@ def load(path):
 
 
 def error_text(e):
-    return f"{type(e).__name__}: {e}"
+    message = str(e)
+    encoded = enc_str(message)
+    if isinstance(encoded, dict):
+        return {"$error": {"type": type(e).__name__, "message": encoded}}
+    return f"{type(e).__name__}: {message}"
 
 
 def required_count(fn):
@@ -631,6 +657,21 @@ def fields_of(instance, ignore=()):
         return None
 
 
+class Capture(io.StringIO):
+    """One call's standard output, and how it was written: an empty write leaves no text, so
+    only counting writes tells it from a call that never wrote (`writes`), and an empty write
+    made beside printed text from one that printed alone (`empty`)."""
+
+    writes = 0
+    empty = 0
+
+    def write(self, text):
+        self.writes += 1
+        if not text:
+            self.empty += 1
+        return super().write(text)
+
+
 def run_case(mod, c, rename=None):
     if c.get("class"):
         cls = getattr(mod, c["class"])
@@ -664,7 +705,7 @@ def run_case(mod, c, rename=None):
         fn = getattr(mod, c["fn"])
         args = call_args(c["args"], fn)
         before = argument_state(args, kwargs)
-        buffer = io.StringIO()
+        buffer = Capture()
         with contextlib.redirect_stdout(buffer):
             result = {"ok": enc(fn(*args, **call_kwargs(kwargs, rename)))}
     except (KeyboardInterrupt, SystemExit):
@@ -686,9 +727,14 @@ def post_state(args, kwargs, before, buffer):
     now = argument_state(args, kwargs)
     # The encoding distinguishes True from 1 and retains dictionary insertion order.
     fx = {key: value for key, value in now.items() if canon(value, False) != canon(before[key], False)}
-    printed = buffer.getvalue() if buffer is not None else ""
-    if printed:
+    printed = well_formed_text(buffer.getvalue()) if buffer is not None else ""
+    # A call that wrote only "" keeps an empty `stdout`, and any empty write is kept beside
+    # the text as `stdout_empty`: a port's `stdout: &mut String` holds the text alone, so
+    # `diff` names the write instead of passing it in silence.
+    if printed or (buffer is not None and buffer.writes):
         fx["stdout"] = printed
+    if buffer is not None and buffer.empty:
+        fx["stdout_empty"] = True
     return fx, now
 
 
@@ -859,8 +905,10 @@ def native(package_dir, name):
     return importlib.import_module(name)
 
 
-def error_type(text):
-    return text.split(":", 1)[0]
+def error_type(error):
+    if isinstance(error, dict) and set(error) == {"$error"}:
+        return error["$error"].get("type", "")
+    return error.split(":", 1)[0]
 
 
 def same(expected, actual, sort, messages=False):
@@ -875,7 +923,7 @@ def same(expected, actual, sort, messages=False):
             return True
         if not messages and error_type(actual["error"]) == error_type(expected["error"]):
             return True
-        return actual["error"].startswith("TypeError: argument '")
+        return isinstance(actual["error"], str) and actual["error"].startswith("TypeError: argument '")
     return canon(expected.get("ok"), sort) == canon(actual.get("ok"), sort)
 
 
@@ -900,7 +948,7 @@ def diff(cases_path, out_path, package_dir, name, key_order, sources_path=None, 
             sys.path.insert(0, directory)
     sort = key_order == "sort"
     messages = error_text == "messages"
-    summary = {"total": 0, "passed": 0, "failed": 0, "missing": [], "mismatches": [], "legacy_cases": 0}
+    summary = {"total": 0, "passed": 0, "failed": 0, "missing": [], "mismatches": [], "legacy_cases": 0, "empty_writes": 0}
     progress = os.environ.get("RUST_ANYTHING_PROGRESS")
     progress = os.open(progress, os.O_WRONLY | os.O_APPEND | os.O_CREAT) if progress else None
     for index, line in enumerate(open(cases_path, encoding="utf-8")):
@@ -932,6 +980,12 @@ def diff(cases_path, out_path, package_dir, name, key_order, sources_path=None, 
             actual = got
             if c.get("post"):
                 wanted = {k: c[k] for k in ("args_after", "kwargs_after", "stdout") if k in c}
+                # The recorded empty writes, counted for the verdict's note: `stdout_empty`
+                # beside printed text, or an empty `stdout` alone (an older recording of the
+                # same call). The flag itself is not compared: no port can show it.
+                if c.get("stdout_empty") or c.get("stdout") == "":
+                    summary["empty_writes"] += 1
+                fx.pop("stdout_empty", None)
                 expected.update(wanted)
                 actual.update(fx)
                 # Show both final states even when only one side changed an argument.
@@ -1101,7 +1155,7 @@ mod tests {
         let driver = dir.join("driver.py");
         std::fs::write(&driver, DRIVER_PY).unwrap();
         let script = r#"
-import sys, importlib.util, json, decimal, datetime, fractions, uuid
+import sys, importlib.util, json, decimal, datetime, fractions, io, types, uuid
 spec = importlib.util.spec_from_file_location("driver", sys.argv[1])
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
@@ -1138,6 +1192,33 @@ out["surrogate_pair_of_code_points_marker"] = m.enc(pair) == {"$codepoints": [0x
 out["surrogate_pair_of_code_points_decodes"] = m.dec(m.enc(pair)) == pair and m.dec(m.enc(astral)) == astral
 out["surrogate_codepoints_out_of_range_stays_dict"] = m.dec({"$codepoints": [0x110000]}) == {"$codepoints": [0x110000]}
 out["surrogate_dict_key"] = surr_dict == {"$dict": [[encoded, encoded]]} and m.dec(surr_dict) == {surr: surr}
+stdout, _ = m.post_state([], {}, {"args_after": [], "kwargs_after": {}}, m.Capture(chr(0xDFFF)))
+out["surrogate_stdout_well_formed"] = stdout["stdout"] == "\ufffd"
+literal_stdout, _ = m.post_state([], {}, {"args_after": [], "kwargs_after": {}}, m.Capture(r"\udfff"))
+out["literal_stdout_unchanged"] = literal_stdout["stdout"] == r"\udfff"
+stdout_cases = {
+    "high": (chr(0xD800), "\ufffd"),
+    "low": (chr(0xDFFF), "\ufffd"),
+    "raw_and_literal": (chr(0xDFFF) + r"\udfff", "\ufffd" + r"\udfff"),
+    "astral": ("\U0001f600", "\U0001f600"),
+    "print_newline": ("hello\n", "hello\n"),
+    "long": ("x" * 100000, "x" * 100000),
+    "marker_text": (r'{"$utf16":[1]}', r'{"$utf16":[1]}'),
+}
+out["stdout_adversarial_encodings"] = all(
+    m.post_state([], {}, {"args_after": [], "kwargs_after": {}}, m.Capture(text))[0]["stdout"] == expected
+    for text, expected in stdout_cases.values()
+)
+pair_stream = m.Capture()
+pair_stream.write(chr(0xD83D))
+pair_stream.write(chr(0xDE00))
+pair_stdout, _ = m.post_state([], {}, {"args_after": [], "kwargs_after": {}}, pair_stream)
+out["surrogate_pair_written_separately"] = pair_stdout["stdout"] == "\U0001f600"
+empty_stdout, _ = m.post_state([], {}, {"args_after": [], "kwargs_after": {}}, m.Capture())
+out["empty_stdout_omitted"] = "stdout" not in empty_stdout
+module = types.SimpleNamespace(both=lambda: (sys.stdout.write(chr(0xDFFF)), chr(0xD800))[1])
+both = m.run_case(module, {"fn": "both", "args": []})
+out["stdout_and_return_surrogates"] = both["ok"] == {"$utf16": [0xD800]} and both["fx"]["stdout"] == "\ufffd"
 print(json.dumps(out))
 "#;
         let output = Command::new(python())

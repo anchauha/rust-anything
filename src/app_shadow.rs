@@ -160,9 +160,10 @@ pub fn shadow(opts: &ShadowOptions) -> Result<ShadowOutcome> {
     let dir = app::cases_dir(&repo);
     let Some(config) = Config::load(&repo)? else {
         bail!(
-            "no {} in {}: record the server first (`rust-anything app record --http`)",
+            "no {} in {}: record the server first (`rust-anything app record {} --http -- <command>`)",
             app::CONFIG_FILE,
-            dir.display()
+            dir.display(),
+            app::cli_path(opts.repo),
         );
     };
     let Some(http_config) = config.http.clone() else {
@@ -586,5 +587,31 @@ mod tests {
         assert_eq!(failure.case.len(), "GET ".len() + 16);
         assert!(!format!("{failure:?}").contains("alice"));
         assert_ne!(hash("/users/alice"), hash("/users/bob"));
+    }
+
+    #[test]
+    fn missing_recording_hint_names_repo_and_http_command() {
+        let root = crate::app::temp_dir("shadow-missing").unwrap();
+        let repo = root.join("my api");
+        std::fs::create_dir_all(&repo).unwrap();
+        let err = shadow(&ShadowOptions {
+            repo: &repo,
+            build: "sh -c 'exit 0'",
+            listen: None,
+            upstream: None,
+            requests: Some(1),
+            timeout_secs: Some(1),
+            keep: false,
+            progress: None,
+        })
+        .err()
+        .map(|e| format!("{e:#}"))
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let expected_cmd = format!(
+            "`rust-anything app record {} --http -- <command>`",
+            app::cli_path(&repo)
+        );
+        assert!(err.contains(&expected_cmd), "{err}");
     }
 }

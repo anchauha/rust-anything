@@ -53,7 +53,7 @@ Runs rustfmt and gofmt on the generated code.
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
 | `crate` | string | yes | Folder of the generated crate (holds rust-anything.json). |
-| `batch` | string[] |  | Batch classes to add, `function:param`: the function runs over many `param` values kept in Rust, on all cores, in one call. A `<Function>Index` struct in port.rs replaces the default per-item loop. |
+| `batch` | string[] |  | Batch classes to add, `function:param`: the function runs over many `param` values kept in Rust, on all cores, in one call. A `<Function>Index` struct in port.rs replaces the default per-item loop. Pass `[]` to drop every batch of the crate and regenerate without them. |
 | `no_batch` | string[] |  | Batch classes to drop, `function` (all of its batches) or `function:param`, e.g. after a signature change the batch cannot serve. Not with batch. |
 
 ## Record original behavior
@@ -299,6 +299,19 @@ Read-only.
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
 | `repo` | string | yes | Repository root, or a crate folder made by `bridge`. |
+
+## Summarize the recording
+
+Tool `cases` · CLI `rust-anything cases`
+
+What a recording holds, per function or class: cases, how many threw and the errors thrown most, warnings for a function that mostly throws, and with `stats` the kinds of value each argument took (string, integer, float, boolean, null, array, object, or a marker such as `$utf16`, `$bigint`, `$date`), the items of array arguments, the kinds of result, the error classes and where markers appear. Read-only; use it instead of scripting over cases.jsonl.
+
+Read-only.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `crate` | string | yes | Folder of the generated crate (holds rust-anything.json). |
+| `stats` | boolean |  | Also count, per function, the kinds of each argument, the items of array arguments, the kinds of the results, the error classes and where codec markers appear. |
 
 ## Port rules
 

@@ -2751,7 +2751,7 @@ fn app_record_on_a_script_with_no_obligations_says_so_instead_of_0_of_0() {
         return;
     }
     // It reads sys.argv directly, so no command or flag can be listed.
-    let root = scratch("record-none");
+    let root = scratch("record none");
     put(
         &root,
         "hello.py",
@@ -2760,10 +2760,24 @@ fn app_record_on_a_script_with_no_obligations_says_so_instead_of_0_of_0() {
     let inputs = root.join("in.jsonl");
     std::fs::write(&inputs, "{\"name\":\"world\",\"args\":[\"world\"]}\n").unwrap();
     let script = root.join("hello.py");
-    let out = run(&[
+    let cwd = root.parent().unwrap();
+    let path = root.file_name().unwrap().to_str().unwrap();
+    let run_in = |args: &[&str]| {
+        Command::new(CLI)
+            .current_dir(cwd)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let hint = format!(
+        "No obligations were listed; run `rust-anything obligations {}` to see which \
+         families could not be enumerated\n",
+        app::cli_path(path)
+    );
+    let out = run_in(&[
         "app",
         "record",
-        root.to_str().unwrap(),
+        path,
         "--inputs",
         inputs.to_str().unwrap(),
         "--",
@@ -2777,21 +2791,100 @@ fn app_record_on_a_script_with_no_obligations_says_so_instead_of_0_of_0() {
     );
     let text = stdout(&out);
     assert!(!text.contains("0 of 0"), "{text}");
-    assert!(
-        text.contains(
-            "No obligations were listed; run `rust-anything obligations` to see which \
-             families could not be enumerated\n"
-        ),
-        "{text}"
-    );
+    assert!(text.contains(&hint), "{text}");
 
-    let out = run(&["obligations", "--evidence", root.to_str().unwrap()]);
+    let out = run_in(&["obligations", "--evidence", path]);
     let text = stdout(&out);
     assert!(!text.contains("0 of 0"), "{text}");
-    assert!(
-        text.ends_with(")\n\nNo obligations were listed; run `rust-anything obligations` to see which families could not be enumerated\n"),
-        "{text}"
+    assert!(text.ends_with(&format!(")\n\n{hint}")), "{text}");
+}
+
+#[test]
+fn obligations_evidence_with_a_language_points_to_the_ledger_of_that_language() {
+    let root = scratch("mixed lang");
+    put(
+        &root,
+        "package.json",
+        "{\"name\":\"mixed\",\"version\":\"1.0.0\",\"bin\":{\"greet\":\"cli.js\"}}\n",
     );
+    put(
+        &root,
+        "cli.js",
+        "const greeting = process.env.GREETING || \"hello\";\nconsole.log(greeting);\n",
+    );
+    put(&root, "tool.py", "import sys\nprint(sys.argv[1].upper())\n");
+    let cwd = root.parent().unwrap();
+    let path = root.file_name().unwrap().to_str().unwrap();
+    let run_in = |args: &[&str]| {
+        let out = Command::new(CLI)
+            .current_dir(cwd)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        stdout(&out)
+    };
+    let hint = |lang: &str| {
+        format!(
+            ")\n\nNo obligations were listed; run `rust-anything obligations {}{lang}` to see \
+             which families could not be enumerated\n",
+            app::cli_path(path)
+        )
+    };
+
+    let python = run_in(&["obligations", path, "--lang", "python"]);
+    let detected = run_in(&["obligations", path]);
+    assert!(
+        python.starts_with("Obligations of the original (Python"),
+        "{python}"
+    );
+    assert!(
+        detected.starts_with("Obligations of the original (TypeScript/JavaScript"),
+        "{detected}"
+    );
+    assert_ne!(python, detected);
+    let text = run_in(&["obligations", "--evidence", path, "--lang", "python"]);
+    assert!(text.ends_with(&hint(" --lang python")), "{text}");
+
+    put(&root, "rust/obligations-source.toml", "lang = \"python\"\n");
+    assert_eq!(run_in(&["obligations", path]), python);
+    let text = run_in(&["obligations", "--evidence", path]);
+    assert!(text.ends_with(&hint("")), "{text}");
+    let text = run_in(&["obligations", "--evidence", path, "--lang", "python"]);
+    assert!(text.ends_with(&hint(" --lang python")), "{text}");
+}
+
+#[test]
+fn obligations_evidence_hint_accepts_a_dashed_relative_repo() {
+    let cwd = scratch("evidence-dashed-relative-repo");
+    let repo = cwd.join("-mixed dir");
+    put(&repo, "tool.py", "print(\"example\")\n");
+    put(&repo, "package.json", r#"{"bin":{"mixed":"cli.js"}}"#);
+    put(&repo, "cli.js", "console.log(\"example\");\n");
+    let run = |args: &[&str]| {
+        Command::new(CLI)
+            .current_dir(&cwd)
+            .arg("obligations")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let evidence = run(&["--evidence", "--lang", "python", "--", "-mixed dir"]);
+    assert!(evidence.status.success(), "{evidence:?}");
+    let hint = format!(
+        "rust-anything obligations {} --lang python",
+        app::cli_path("./-mixed dir")
+    );
+    let printed = stdout(&evidence);
+    assert!(printed.contains(&hint), "{printed}");
+    let copied = run(&["./-mixed dir", "--lang", "python"]);
+    let explicit = run(&["--lang", "python", "--", "-mixed dir"]);
+    assert!(copied.status.success() && explicit.status.success());
+    assert_eq!(stdout(&copied), stdout(&explicit));
 }
 
 // The recorded exit code, the absent subcommands and the scope of same-named options.

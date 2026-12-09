@@ -109,7 +109,7 @@ pub fn drift(opts: &DriftOptions) -> Result<DriftOutcome> {
         })?),
         None => None,
     };
-    let new = app::unrecorded_examples(&repo, &config)?;
+    let new = app::unrecorded_examples(&repo, opts.repo, &config)?;
 
     let original_failed = failed(&original);
     let port_failed = port.as_ref().map(failed).unwrap_or_default();
@@ -247,15 +247,16 @@ fn report(
         out += "No drift: the recording still describes the original, and every documented example is recorded.\n";
         return out;
     }
+    let inputs_note = "pass the same `--inputs <file>` if the recording used one, or the cases that came from it are removed";
     if !outcome.changed.is_empty() {
         out += &format!(
-            "## Changed upstream\n\nThe original no longer gives what was recorded. If the change is intended, record again (`rust-anything app record {repo}`) and port it.\n"
+            "## Changed upstream\n\nThe original no longer gives what was recorded. If the change is intended, record again (`rust-anything app record {repo}`; {inputs_note}) and port it.\n"
         );
         diffs(&mut out, &outcome.changed, original);
     }
     if !outcome.recording.is_empty() {
         out += &format!(
-            "\n## Recording changed\n\nThese cases' files in the recording were edited, marked skipped or removed, so the original was not compared with what `record` wrote, and whether it changed upstream is not known. Restore the files and run `rust-anything app drift {repo}` again, or record them again (`rust-anything app record {repo}`) after checking what the original gives.\n"
+            "\n## Recording changed\n\nThese cases' files in the recording were edited, marked skipped or removed, so the original was not compared with what `record` wrote, and whether it changed upstream is not known. Restore the files and run `rust-anything app drift {repo}` again, or record them again (`rust-anything app record {repo}`; {inputs_note}) after checking what the original gives.\n"
         );
         diffs(&mut out, &outcome.recording, original);
     }
@@ -267,7 +268,7 @@ fn report(
     }
     if !outcome.new.is_empty() {
         out += &format!(
-            "\n## New examples\n\nDocumented but not recorded; `rust-anything app record {repo}` adds them.\n\n"
+            "\n## New examples\n\nDocumented but not recorded; `rust-anything app record {repo}` ({inputs_note}) adds them.\n\n"
         );
         for n in &outcome.new {
             out += &format!("- `{n}`\n");
@@ -369,7 +370,9 @@ mod tests {
         assert!(text.contains("## Recording changed\n"), "{text}");
         assert!(text.contains("### greet (recording edited)"), "{text}");
         assert!(
-            text.contains("run `rust-anything app drift cli` again, or record them again (`rust-anything app record cli`)"),
+            text.contains(
+                "run `rust-anything app drift cli` again, or record them again (`rust-anything app record cli`; pass the same `--inputs <file>` if the recording used one, or the cases that came from it are removed)"
+            ),
             "{text}"
         );
         assert!(!text.contains("## Changed upstream"), "{text}");
@@ -405,7 +408,9 @@ mod tests {
         );
         assert!(text.contains("## Changed upstream\n"), "{text}");
         assert!(
-            text.contains("record again (`rust-anything app record cli`) and port it"),
+            text.contains(
+                "record again (`rust-anything app record cli`; pass the same `--inputs <file>` if the recording used one, or the cases that came from it are removed) and port it"
+            ),
             "{text}"
         );
         assert!(
@@ -449,7 +454,9 @@ mod tests {
             "cli",
         );
         assert!(
-            text.contains("\n## New examples\n\nDocumented but not recorded; `rust-anything app record cli` adds them.\n"),
+            text.contains(
+                "\n## New examples\n\nDocumented but not recorded; `rust-anything app record cli` (pass the same `--inputs <file>` if the recording used one, or the cases that came from it are removed) adds them.\n"
+            ),
             "{text}"
         );
         assert!(

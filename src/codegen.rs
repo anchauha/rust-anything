@@ -961,7 +961,7 @@ fn bind_class(out: &mut String, api: &PortApi, kind: Kind, c: &PortClass) {
             );
             let _ = writeln!(
                 out,
-                "        run(move || {{\n{}        }})\n    }}",
+                "        crate::run(move || {{\n{}        }})\n    }}",
                 indent(&body(
                     api,
                     &c.constructor,
@@ -991,14 +991,16 @@ fn bind_class(out: &mut String, api: &PortApi, kind: Kind, c: &PortClass) {
                 } else {
                     "&self.inner"
                 };
-                let _ = writeln!(out, "        let inner = {borrow};");
+                let mut taken: Vec<String> = m.params.iter().map(|(n, _)| n.clone()).collect();
+                let target = fresh_local(&mut taken, "inner");
+                let _ = writeln!(out, "        let {target} = {borrow};");
                 let _ = writeln!(
                     out,
-                    "        run(move || {{\n{}        }})\n    }}",
+                    "        crate::run(move || {{\n{}        }})\n    }}",
                     indent(&body(
                         api,
                         m,
-                        &format!("inner.{}", m.rust_name),
+                        &format!("{target}.{}", m.rust_name),
                         kind,
                         false,
                         false
@@ -1023,10 +1025,12 @@ fn bind_class(out: &mut String, api: &PortApi, kind: Kind, c: &PortClass) {
             );
             for (m, mutable) in &c.methods {
                 let params = binding_params(m);
+                let mut taken: Vec<String> = m.params.iter().map(|(n, _)| n.clone()).collect();
+                let target = fresh_local(&mut taken, "inner");
                 let receiver = if *mutable {
-                    format!("inner: &mut port::{name}")
+                    format!("{target}: &mut port::{name}")
                 } else {
-                    format!("inner: &port::{name}")
+                    format!("{target}: &port::{name}")
                 };
                 let sig = std::iter::once(receiver)
                     .chain(params)
@@ -1040,7 +1044,7 @@ fn bind_class(out: &mut String, api: &PortApi, kind: Kind, c: &PortClass) {
                     dedent(&body(
                         api,
                         m,
-                        &format!("inner.{}", m.rust_name),
+                        &format!("{target}.{}", m.rust_name),
                         kind,
                         false,
                         false
@@ -1058,7 +1062,7 @@ fn bind_class(out: &mut String, api: &PortApi, kind: Kind, c: &PortClass) {
             );
             let _ = writeln!(
                 out,
-                "        let inner = {snake}_new_inner({}).map_err(|e| JsError::new(&e))?;\n        Ok(Self {{ inner }})\n    }}",
+                "        let inner = crate::{snake}_new_inner({}).map_err(|e| JsError::new(&e))?;\n        Ok(Self {{ inner }})\n    }}",
                 ctor_args.join(", ")
             );
             for (m, mutable) in &c.methods {
@@ -1088,7 +1092,7 @@ fn bind_class(out: &mut String, api: &PortApi, kind: Kind, c: &PortClass) {
                 );
                 let _ = writeln!(
                     out,
-                    "        {snake}_{}_inner({call_args}).map_err(|e| JsError::new(&e))\n    }}",
+                    "        crate::{snake}_{}_inner({call_args}).map_err(|e| JsError::new(&e))\n    }}",
                     m.rust_name.trim_start_matches("r#")
                 );
             }
@@ -1132,6 +1136,15 @@ fn js_value(ty: &str, x: &str, none_is_null: bool) -> String {
     }
 }
 
+fn fresh_local(taken: &mut Vec<String>, want: &str) -> String {
+    let mut name = want.to_string();
+    while taken.iter().any(|used| used == &name) {
+        name.push('_');
+    }
+    taken.push(name.clone());
+    name
+}
+
 /// The binding of a function whose port changes arguments in place or prints. Every argument
 /// comes in as it would for a plain function; the result is one JSON text,
 /// `{"ret": .., "after": {"<position>": ..}, "error": null | "..", "stdout": ".."}`, which
@@ -1139,6 +1152,17 @@ fn js_value(ty: &str, x: &str, none_is_null: bool) -> String {
 /// `stdout`, then returns `ret` or throws `error`.
 fn bind_effects(out: &mut String, kind: Kind, f: &PortFn, name: &str, none_is_null: bool) {
     let visible = f.visible();
+    let mut taken: Vec<String> = visible.iter().map(|(n, _, _)| (*n).to_string()).collect();
+    let stdout_var = if f.prints() {
+        fresh_local(&mut taken, "stdout")
+    } else {
+        String::new()
+    };
+    let out_var = fresh_local(&mut taken, "out");
+    let ret_var = fresh_local(&mut taken, "ret");
+    let error_var = fresh_local(&mut taken, "error");
+    let after_var = fresh_local(&mut taken, "after");
+    let err_var = fresh_local(&mut taken, "e");
     let params: Vec<String> = visible
         .iter()
         .map(|(n, t, _)| match wire(t) {
@@ -1159,13 +1183,15 @@ fn bind_effects(out: &mut String, kind: Kind, f: &PortFn, name: &str, none_is_nu
         }
     }
     if f.prints() {
-        body.push_str("        let mut stdout = String::new();\n");
+        let _ = writeln!(body, "        let mut {stdout_var} = String::new();");
     }
     let args: Vec<String> = f
         .params
         .iter()
         .map(|(n, t)| {
-            if t.trim_start().starts_with("&mut ") {
+            if PortFn::is_stdout_sink(n, t) {
+                format!("&mut {stdout_var}")
+            } else if t.trim_start().starts_with("&mut ") {
                 format!("&mut {n}")
             } else {
                 n.clone()
@@ -1182,45 +1208,49 @@ fn bind_effects(out: &mut String, kind: Kind, f: &PortFn, name: &str, none_is_nu
     let ok = if ret == "()" {
         "crate::js::undefined()".to_string()
     } else {
-        js_value(ret, "out", none_is_null)
+        js_value(ret, &out_var, none_is_null)
     };
     if f.fallible {
         let _ = writeln!(
             body,
-            "        let (ret, error): (serde_json::Value, Option<String>) = match {call} {{\n            \
-             Ok({}) => ({ok}, None),\n            Err(e) => (crate::js::undefined(), Some(e)),\n        }};",
-            if ret == "()" { "_" } else { "out" }
+            "        let ({ret_var}, {error_var}): (serde_json::Value, Option<String>) = match {call} {{\n            \
+             Ok({bound}) => ({ok}, None),\n            Err({err_var}) => (crate::js::undefined(), Some({err_var})),\n        }};",
+            bound = if ret == "()" { "_" } else { out_var.as_str() }
         );
     } else if ret == "()" {
         let _ = writeln!(body, "        {call};");
-        body.push_str(
-            "        let (ret, error): (serde_json::Value, Option<String>) = (crate::js::undefined(), None);\n",
-        );
-    } else {
-        let _ = writeln!(body, "        let out = {call};");
         let _ = writeln!(
             body,
-            "        let (ret, error): (serde_json::Value, Option<String>) = ({ok}, None);"
+            "        let ({ret_var}, {error_var}): (serde_json::Value, Option<String>) = (crate::js::undefined(), None);"
+        );
+    } else {
+        let _ = writeln!(body, "        let {out_var} = {call};");
+        let _ = writeln!(
+            body,
+            "        let ({ret_var}, {error_var}): (serde_json::Value, Option<String>) = ({ok}, None);"
         );
     }
-    body.push_str("        let mut after = serde_json::Map::new();\n");
+    let _ = writeln!(
+        body,
+        "        let mut {after_var} = serde_json::Map::new();"
+    );
     for (i, (n, t, mutable)) in visible.iter().enumerate() {
         if *mutable {
             let _ = writeln!(
                 body,
-                "        after.insert(\"{i}\".to_string(), {});",
+                "        {after_var}.insert(\"{i}\".to_string(), {});",
                 js_value(t, n, false)
             );
         }
     }
     let stdout = if f.prints() {
-        "stdout"
+        stdout_var.as_str()
     } else {
         "String::new()"
     };
     let _ = writeln!(
         body,
-        "        crate::js::to_json(&serde_json::json!({{ \"ret\": ret, \"after\": after, \"error\": error, \"stdout\": {stdout} }}))"
+        "        crate::js::to_json(&serde_json::json!({{ \"ret\": {ret_var}, \"after\": {after_var}, \"error\": {error_var}, \"stdout\": {stdout} }}))"
     );
     let asyncness = if f.is_async { "async " } else { "" };
     match kind {
@@ -1234,10 +1264,10 @@ fn bind_effects(out: &mut String, kind: Kind, f: &PortFn, name: &str, none_is_nu
             if f.is_async {
                 let _ = writeln!(
                     out,
-                    "    run_async(async move {{\n{body}    }})\n    .await"
+                    "    crate::run_async(async move {{\n{body}    }})\n    .await"
                 );
             } else {
-                let _ = writeln!(out, "    run(move || {{\n{body}    }})");
+                let _ = writeln!(out, "    crate::run(move || {{\n{body}    }})");
             }
             out.push_str("}\n");
         }
@@ -1258,7 +1288,7 @@ fn bind_effects(out: &mut String, kind: Kind, f: &PortFn, name: &str, none_is_nu
             let names: Vec<&str> = visible.iter().map(|(n, _, _)| *n).collect();
             let _ = writeln!(
                 out,
-                "    {inner}({}){}.map_err(|e| JsError::new(&e))",
+                "    crate::{inner}({}){}.map_err(|e| JsError::new(&e))",
                 names.join(", "),
                 if f.is_async { ".await" } else { "" }
             );
@@ -1302,10 +1332,10 @@ fn bind(
             if f.is_async {
                 let _ = writeln!(
                     out,
-                    "    run_async(async move {{\n{body}    }})\n    .await"
+                    "    crate::run_async(async move {{\n{body}    }})\n    .await"
                 );
             } else {
-                let _ = writeln!(out, "    run(move || {{\n{body}    }})");
+                let _ = writeln!(out, "    crate::run(move || {{\n{body}    }})");
             }
             out.push_str("}\n");
         }
@@ -1325,7 +1355,7 @@ fn bind(
             );
             let _ = writeln!(
                 out,
-                "    {inner}({}){}.map_err(|e| JsError::new(&e))",
+                "    crate::{inner}({}){}.map_err(|e| JsError::new(&e))",
                 args.join(", "),
                 if f.is_async { ".await" } else { "" }
             );
@@ -2304,7 +2334,8 @@ pub fn as_number(value: &serde_json::Value) -> Option<f64> {
 /// `src/js.rs`: `bridge` writes it when a function takes JSON, and keeps one that is already there.
 pub fn required_deps(kind: Kind, api: &PortApi, js: bool) -> Vec<(&'static str, String)> {
     let wire = kind == Kind::Napi && api.functions.iter().any(|f| !f.is_async);
-    let json = api.needs_json() || wire || js;
+    // PyO3 uses the record codec for exception messages too, even when the port only uses Strings.
+    let json = api.needs_json() || wire || js || kind == Kind::Pyo3;
     let any_async = api.all().any(|f| f.is_async);
     let mut deps = Vec::new();
     match kind {
@@ -3035,6 +3066,20 @@ mod tests {
     }
 
     #[test]
+    fn a_pyo3_crate_gets_serde_json_for_surrogate_exception_messages() {
+        let api = parse_port(
+            "/// Port of advertised.\npub fn advertised(effort: String) -> Result<String, String> {\n    Ok(effort)\n}\n",
+        );
+        assert!(!api.needs_json());
+        let names: Vec<&str> = required_deps(Kind::Pyo3, &api, false)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert!(names.contains(&"serde_json"), "{names:?}");
+        assert!(!names.contains(&"serde"), "{names:?}");
+    }
+
+    #[test]
     fn camel_case_joins_snake_case_words() {
         assert_eq!(camel_case("a_b_c"), "aBC");
         assert_eq!(camel_case("snake_case_name"), "snakeCaseName");
@@ -3280,6 +3325,182 @@ assert(Buffer.isBuffer(round(Buffer.from('hi'))) && round(Buffer.from('hi')).toS
             );
             assert!(raw.contains("crate::js::from_json("), "{raw}");
             assert!(raw.contains("crate::js::to_json(&out)"), "{raw}");
+        }
+    }
+
+    #[test]
+    fn bindings_do_not_collide_with_runtime_helpers_or_effects_locals() {
+        let port_src = "\
+/// Port of `effectParams`.
+pub fn effect_params(
+    ret: &mut i32,
+    error: &mut i32,
+    after: &mut i32,
+    out: &mut i32,
+    run: i32,
+    stdout: &mut String,
+) -> i32 {
+    *ret += run;
+    *error += 1;
+    *after += 2;
+    *out += 3;
+    stdout.push_str(\"ok\");
+    99
+}
+
+/// Port of `asyncEffects`.
+pub async fn async_effects(run_async: i32, ret: &mut i32) -> Result<i32, String> {
+    *ret += run_async;
+    Ok(7)
+}
+
+/// Port of `plainRun`.
+pub fn plain_run(run: f64) -> f64 {
+    run
+}
+
+/// Port of `plainAsyncRun`.
+pub async fn plain_async_run(run_async: f64) -> f64 {
+    run_async
+}
+
+/// Port of `helperCollide`.
+pub fn helper_collide(helper_collide_inner: f64) -> f64 {
+    helper_collide_inner
+}
+
+/// Port of `normalEffect`.
+pub fn normal_effect(x: &mut i32, stdout: &mut String) -> i32 {
+    *x += 1;
+    stdout.push_str(\"hi\");
+    *x
+}
+
+/// Port of class `Holder`.
+pub struct Holder {
+    value: f64,
+}
+
+impl Holder {
+    pub fn new(run: f64) -> Self {
+        Self { value: run }
+    }
+
+    pub fn merge(&mut self, inner: f64, run: f64) -> f64 {
+        self.value + inner + run
+    }
+}
+";
+        let api = parse_port(port_src);
+        let modules = Modules {
+            utf16: false,
+            js: true,
+        };
+        for kind in [Kind::Napi, Kind::Wasm] {
+            let m = manifest(kind, Vec::new(), Vec::new());
+            let lib = lib_rs(&m, &api, &modules);
+
+            // Effects locals must never shadow caller parameters (`ret`, `error`, `after`, `out`).
+            let effect_block = lib
+                .split("/// `effectParams`.")
+                .nth(1)
+                .and_then(|s| s.split("/// `asyncEffects`.").next())
+                .expect("effect_params in lib");
+            assert!(
+                !effect_block.contains("let (ret, error):"),
+                "{effect_block}"
+            );
+            assert!(
+                !effect_block.contains("let mut after = serde_json::Map::new();"),
+                "{effect_block}"
+            );
+            assert!(
+                !effect_block.contains("let out = port::effect_params("),
+                "{effect_block}"
+            );
+            assert!(
+                effect_block.contains("let mut after_ = serde_json::Map::new();"),
+                "{effect_block}"
+            );
+            assert!(
+                effect_block
+                    .contains("after_.insert(\"0\".to_string(), serde_json::to_value(&ret)"),
+                "{effect_block}"
+            );
+            assert!(
+                effect_block
+                    .contains("after_.insert(\"1\".to_string(), serde_json::to_value(&error)"),
+                "{effect_block}"
+            );
+            assert!(
+                effect_block
+                    .contains("after_.insert(\"2\".to_string(), serde_json::to_value(&after)"),
+                "{effect_block}"
+            );
+            assert!(
+                effect_block
+                    .contains("after_.insert(\"3\".to_string(), serde_json::to_value(&out)"),
+                "{effect_block}"
+            );
+            assert!(
+                effect_block.contains(
+                    "\"ret\": ret_, \"after\": after_, \"error\": error_, \"stdout\": stdout"
+                ),
+                "{effect_block}"
+            );
+
+            // Non-colliding effects keep ordinary local names.
+            let normal_block = lib
+                .split("/// `normalEffect`.")
+                .nth(1)
+                .and_then(|s| s.split("/// Class `Holder`.").next())
+                .expect("normal_effect in lib");
+            assert!(normal_block.contains("let (ret, error):"), "{normal_block}");
+            assert!(
+                normal_block.contains("let mut after = serde_json::Map::new();"),
+                "{normal_block}"
+            );
+
+            // Generated class method receiver must not shadow or duplicate a parameter named `inner`.
+            assert!(!lib.contains("let inner = &mut self.inner;"), "{lib}");
+            assert!(!lib.contains("(inner: &mut port::Holder, inner:"), "{lib}");
+            if kind == Kind::Napi {
+                assert!(lib.contains("let inner_ = &mut self.inner;"), "{lib}");
+                assert!(lib.contains("let out = inner_.merge(inner, run);"), "{lib}");
+                assert!(lib.contains("crate::run(move ||"), "{lib}");
+                assert!(lib.contains("crate::run_async(async move"), "{lib}");
+                assert!(!lib.contains("\n    run(move ||"), "{lib}");
+                assert!(!lib.contains("\n        run(move ||"), "{lib}");
+                assert!(!lib.contains("\n    run_async(async move"), "{lib}");
+            } else {
+                assert!(
+                    lib.contains(
+                        "fn holder_merge_inner(inner_: &mut port::Holder, inner: f64, run: f64)"
+                    ),
+                    "{lib}"
+                );
+                assert!(lib.contains("let out = inner_.merge(inner, run);"), "{lib}");
+                assert!(
+                    lib.contains("crate::helper_collide_inner(helper_collide_inner)"),
+                    "{lib}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ruby_and_php_radix_defaults_keep_plain_i64_port_type() {
+        let param = Param {
+            name: "mask".into(),
+            ts_type: "int".into(),
+            optional: true,
+            default: Some("0xff".into()),
+            ..Default::default()
+        };
+        for lang in [crate::lang::Lang::Ruby, crate::lang::Lang::Php] {
+            let mut m = manifest(Kind::Napi, Vec::new(), Vec::new());
+            m.language = lang;
+            assert_eq!(port_param_type(&m, &param).rust(), "i64", "{lang:?}");
         }
     }
 }

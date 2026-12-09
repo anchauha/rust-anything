@@ -695,8 +695,9 @@ fn js_names() -> regex::Regex {
 
 fn python_hook() -> String {
     let driver = crate::harness_py::DRIVER_PY;
+    // From the marker list `enc` reads to `dec`: the encoder and every name it uses.
     let enc = driver
-        .find("def enc(")
+        .find("MARKERS = frozenset(")
         .and_then(|start| {
             driver[start..]
                 .find("\ndef dec(")
@@ -1214,6 +1215,75 @@ mod tests {
         assert_eq!(cap.per_function.get("add"), Some(&11));
         assert_eq!(cap.stopped_at_bytes, None);
         assert_eq!(cap.capped_notice(), None);
+    }
+
+    #[test]
+    fn python_hook_captures_dicts_and_escapes_marker_shaped_ones() {
+        let Some(py) = find_python() else {
+            return;
+        };
+        let root = std::env::temp_dir().join(format!(
+            "rust-anything-from-tests-py-dicts-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("lib.py"),
+            "def echo(d: dict) -> dict:
+    return d
+",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("test_echo.py"),
+            "from lib import echo
+echo({'a': 1})
+echo({'$set': {'b': 2}})
+",
+        )
+        .unwrap();
+        let m = Manifest {
+            schema: String::new(),
+            root: root.clone(),
+            root_written: None,
+            unit: "lib.py".into(),
+            language: Lang::Python,
+            kind: crate::bridge::Kind::Pyo3,
+            crate_name: "lib-rs".into(),
+            exports: vec![crate::ts::exports::ExportedFn {
+                name: "echo".into(),
+                file: "lib.py".into(),
+                line: 1,
+                ..Default::default()
+            }],
+            classes: Vec::new(),
+            js_only: Vec::new(),
+            batches: Vec::new(),
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            end_state: None,
+            domain: Default::default(),
+        };
+        let crate_dir = root.join("port");
+        save_manifest(&crate_dir, &m);
+        let (cap, _) = capture_with_max_bytes(
+            &crate_dir,
+            &[py.into(), "test_echo.py".into()],
+            DEFAULT_MAX_BYTES,
+        )
+        .unwrap();
+        let inputs = std::fs::read_to_string(&cap.inputs).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(cap.tests_passed);
+        assert_eq!(cap.per_function.get("echo"), Some(&2), "{inputs}");
+        assert!(inputs.contains(r#"[{"a": 1}]"#), "{inputs}");
+        assert!(
+            inputs.contains(r#"[{"$object": {"$set": {"b": 2}}}]"#),
+            "{inputs}"
+        );
     }
 
     #[cfg(unix)]

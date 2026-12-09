@@ -93,6 +93,9 @@ export default function Footer({ locale = 'en' }: { locale?: string }) {
             <a href="/brand" className="hover:text-fg">
               {ui.footerBrand}
             </a>
+            <a href="/pro" className="hover:text-fg">
+              Pro
+            </a>
           </div>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
             <a href="/about" className="inline-flex items-center gap-2 hover:text-fg">

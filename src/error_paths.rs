@@ -235,7 +235,10 @@ pub fn reads_raises(lang: Lang) -> bool {
 /// Every line, inside `range`, where the function fails on purpose, in source order. `code` is
 /// `outside_block_comments(lang, lines)`: it depends on the file alone, so a caller that asks about
 /// many functions of one file computes it once.
-fn raise_lines(lang: Lang, lines: &[&str], code: &[String], range: Range<usize>) -> Vec<usize> {
+fn raise_lines(lang: Lang, code: &[String], range: Range<usize>) -> Vec<usize> {
+    if range.is_empty() {
+        return Vec::new();
+    }
     let find_all = |re: &Regex| -> Vec<usize> {
         range
             .clone()
@@ -254,9 +257,9 @@ fn raise_lines(lang: Lang, lines: &[&str], code: &[String], range: Range<usize>)
         Lang::Go => {
             let open = range
                 .clone()
-                .find(|&i| lines[i].contains('{'))
+                .find(|&i| code[i].contains('{'))
                 .unwrap_or(range.start);
-            let signature: String = lines[range.start..=open.min(lines.len() - 1)].join(" ");
+            let signature: String = code[range.start..=open.min(code.len() - 1)].join(" ");
             let head = signature.split('{').next().unwrap_or_default();
             if !GO_RETURNS_ERROR.is_match(head.trim_end()) {
                 return Vec::new();
@@ -273,8 +276,8 @@ fn raise_lines(lang: Lang, lines: &[&str], code: &[String], range: Range<usize>)
 }
 
 /// The first line, inside `range`, where the function fails on purpose.
-fn raise_line(lang: Lang, lines: &[&str], code: &[String], range: Range<usize>) -> Option<usize> {
-    raise_lines(lang, lines, code, range).into_iter().next()
+fn raise_line(lang: Lang, code: &[String], range: Range<usize>) -> Option<usize> {
+    raise_lines(lang, code, range).into_iter().next()
 }
 
 /// A place where an export fails on purpose.
@@ -328,7 +331,10 @@ pub fn raise_sites(lang: Lang, root: &Path, exports: &[(String, String, u32)]) -
         let code = outside_block_comments(lang, &lines);
         for (name, _, line) in same_file {
             let start = resolve_export_start(&parsed, name, *line, shift);
-            for at in raise_lines(lang, &lines, &code, body(lang, &lines, start)) {
+            if start >= lines.len() {
+                continue;
+            }
+            for at in raise_lines(lang, &code, body(lang, &lines, start)) {
                 out.push(RaiseSite {
                     export: name.clone(),
                     file: file.clone(),
@@ -366,7 +372,7 @@ pub fn raises(lang: Lang, root: &Path, exports: &[(String, String, u32)]) -> Vec
             if start >= lines.len() {
                 continue;
             }
-            if let Some(at) = raise_line(lang, &lines, &code, body(lang, &lines, start)) {
+            if let Some(at) = raise_line(lang, &code, body(lang, &lines, start)) {
                 out.push(Raise {
                     export: name.clone(),
                     site: format!("{file}:{}", at + 1),
@@ -387,6 +393,155 @@ pub fn recorded_errors(cases: &str) -> BTreeSet<String> {
         .collect()
 }
 
+#[derive(Clone, Copy)]
+enum RustString {
+    Normal,
+    Raw(usize),
+}
+
+#[derive(Default)]
+struct RustScanner {
+    block_comment_depth: usize,
+    in_string: Option<RustString>,
+}
+
+fn is_rust_ident_continue(c: char) -> bool {
+    c == '_' || c.is_alphanumeric()
+}
+
+fn raw_string_start(chars: &[char], k: usize) -> Option<(usize, usize)> {
+    if k > 0 && is_rust_ident_continue(chars[k - 1]) {
+        return None;
+    }
+    let after_prefix = if chars[k] == 'r' {
+        k + 1
+    } else if matches!(chars[k], 'b' | 'c') && chars.get(k + 1) == Some(&'r') {
+        k + 2
+    } else {
+        return None;
+    };
+    let mut hashes = 0;
+    while chars.get(after_prefix + hashes) == Some(&'#') {
+        hashes += 1;
+    }
+    (chars.get(after_prefix + hashes) == Some(&'"')).then_some((after_prefix + hashes, hashes))
+}
+
+fn char_literal_end(chars: &[char], k: usize) -> Option<usize> {
+    let tick = if chars[k] == '\'' {
+        k
+    } else if chars[k] == 'b'
+        && chars.get(k + 1) == Some(&'\'')
+        && (k == 0 || !is_rust_ident_continue(chars[k - 1]))
+    {
+        k + 1
+    } else {
+        return None;
+    };
+    if chars.get(tick + 1) == Some(&'\\') {
+        let mut q = tick + 3;
+        let limit = chars.len().min(tick + 13);
+        while q < limit {
+            if chars[q] == '\'' {
+                return Some(q);
+            }
+            q += 1;
+        }
+        None
+    } else if chars.get(tick + 1).is_some_and(|&c| c != '\\' && c != '\'')
+        && chars.get(tick + 2) == Some(&'\'')
+    {
+        Some(tick + 2)
+    } else {
+        None
+    }
+}
+
+impl RustScanner {
+    /// Returns the line with Rust comments omitted and string/char literal bodies blanked out,
+    /// preserving multiline raw/normal strings and nested `/* ... */` block comments across lines.
+    fn line(&mut self, line: &str) -> String {
+        let chars: Vec<char> = line.chars().collect();
+        let mut out = String::with_capacity(line.len());
+        let mut k = 0;
+        while k < chars.len() {
+            if self.block_comment_depth > 0 {
+                if chars[k] == '/' && chars.get(k + 1) == Some(&'*') {
+                    self.block_comment_depth += 1;
+                    k += 2;
+                } else if chars[k] == '*' && chars.get(k + 1) == Some(&'/') {
+                    self.block_comment_depth -= 1;
+                    k += 2;
+                    if self.block_comment_depth == 0 {
+                        out.push(' ');
+                    }
+                } else {
+                    k += 1;
+                }
+                continue;
+            }
+            if let Some(kind) = self.in_string {
+                match kind {
+                    RustString::Normal => {
+                        if chars[k] == '\\' {
+                            k += 2.min(chars.len() - k);
+                        } else if chars[k] == '"' {
+                            self.in_string = None;
+                            out.push('"');
+                            k += 1;
+                        } else {
+                            out.push(' ');
+                            k += 1;
+                        }
+                    }
+                    RustString::Raw(hashes) => {
+                        if chars[k] == '"'
+                            && k + 1 + hashes <= chars.len()
+                            && chars[k + 1..k + 1 + hashes].iter().all(|&c| c == '#')
+                        {
+                            self.in_string = None;
+                            out.push('"');
+                            k += 1 + hashes;
+                        } else {
+                            out.push(' ');
+                            k += 1;
+                        }
+                    }
+                }
+                continue;
+            }
+            if chars[k] == '/' && chars.get(k + 1) == Some(&'/') {
+                break;
+            }
+            if chars[k] == '/' && chars.get(k + 1) == Some(&'*') {
+                self.block_comment_depth = 1;
+                k += 2;
+                continue;
+            }
+            if let Some((quote_idx, hashes)) = raw_string_start(&chars, k) {
+                self.in_string = Some(RustString::Raw(hashes));
+                out.push('"');
+                k = quote_idx + 1;
+                continue;
+            }
+            if chars[k] == '"' {
+                self.in_string = Some(RustString::Normal);
+                out.push('"');
+                k += 1;
+                continue;
+            }
+            if let Some(end) = char_literal_end(&chars, k) {
+                out.push(' ');
+                k = end + 1;
+                continue;
+            }
+            out.push(chars[k]);
+            k += 1;
+        }
+        out
+    }
+}
+
 /// `unwrap`, `expect` and panicking macros in `port.rs`, by function, outside tests and not
 /// marked `// INFALLIBLE:` on the line or in the comment just above.
 pub fn panics(port: &str) -> Vec<Panic> {
@@ -398,12 +553,12 @@ pub fn panics(port: &str) -> Vec<Panic> {
     let mut current = String::new();
     let mut in_test_attr = false;
     let mut test_depth: usize = 0;
+    let mut scanner = RustScanner::default();
     for (i, line) in lines.iter().enumerate() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("#[cfg(test)]") {
+        let code = scanner.line(line);
+        if code.trim_start().starts_with("#[cfg(test)]") {
             in_test_attr = true;
         }
-        let code = line.split("//").next().unwrap_or_default();
         if in_test_attr || test_depth > 0 {
             let opens = code.chars().filter(|&c| c == '{').count();
             let closes = code.chars().filter(|&c| c == '}').count();
@@ -417,7 +572,7 @@ pub fn panics(port: &str) -> Vec<Panic> {
             }
             continue;
         }
-        if let Some(c) = fn_name.captures(line) {
+        if let Some(c) = fn_name.captures(&code) {
             current = c[1].to_string();
         }
         let Some(what) = PANICS.iter().find(|p| code.contains(*p)) else {
@@ -827,6 +982,53 @@ mod tests {
     }
 
     #[test]
+    fn panics_handles_strings_raw_strings_comments_and_test_braces() {
+        let port = r##"
+pub fn after_url(x: Option<i64>) -> i64 {
+    let _url = "https://example.com"; x.unwrap()
+}
+
+pub fn mentions_only(x: Result<i64, String>) -> Result<i64, String> {
+    let _msg = "avoid .unwrap() and todo!()";
+    let _raw = r#"skip panic!("x") and // {"#;
+    let _quote = '"';
+    /* nested /* x.expect("nested") */ .unwrap() */
+    x
+}
+
+pub fn lifetimes<'a>(s: &'a str) -> i64 {
+    s.parse().unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    fn inside() {
+        let _brace_in_str = "} // {";
+        let _brace_in_char = '}';
+        let _extra_open = "{";
+        None::<i32>.unwrap();
+    }
+}
+
+pub fn real_after_tests(v: Option<i64>) -> i64 {
+    v.expect("still outside tests")
+}
+"##;
+        let found: Vec<(String, usize, &str)> = panics(port)
+            .into_iter()
+            .map(|p| (p.function, p.line, p.what))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("after_url".to_string(), 3, ".unwrap()"),
+                ("lifetimes".to_string(), 15, ".unwrap()"),
+                ("real_after_tests".to_string(), 29, ".expect("),
+            ]
+        );
+    }
+
+    #[test]
     fn error_cases_detail_singular_and_plural() {
         let dir =
             std::env::temp_dir().join(format!("rust-anything-error-detail-{}", std::process::id()));
@@ -1019,6 +1221,37 @@ mod tests {
                 },
             ]
         );
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn go_signatures_ignore_comments_and_raise_sites_skips_past_eof() {
+        let dir = crate::app::temp_dir("error-paths-go-comments-bounds").unwrap();
+        let go_src = "package p\n\nfunc Parse(\n\ts string, // e.g. \"{k}\"\n) (int, /* err */ error) {\n\treturn 0, errors.New(\"bad\")\n}\n";
+        std::fs::write(dir.join("parse.go"), go_src).unwrap();
+        std::fs::write(dir.join("empty.go"), "").unwrap();
+
+        let exports = vec![("Parse".to_string(), "parse.go".to_string(), 3)];
+        assert_eq!(
+            raises(Lang::Go, &dir, &exports),
+            vec![Raise {
+                export: "Parse".to_string(),
+                site: "parse.go:6".to_string(),
+            }]
+        );
+        assert_eq!(
+            raise_sites(Lang::Go, &dir, &exports),
+            vec![RaiseSite {
+                export: "Parse".to_string(),
+                file: "parse.go".to_string(),
+                line: 6,
+                text: "return 0, errors.New(\"bad\")".to_string(),
+            }]
+        );
+
+        assert!(raise_sites(Lang::Go, &dir, &[("Gone".into(), "parse.go".into(), 99)]).is_empty());
+        assert!(raise_sites(Lang::Go, &dir, &[("Empty".into(), "empty.go".into(), 1)]).is_empty());
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

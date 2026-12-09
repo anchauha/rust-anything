@@ -41,7 +41,7 @@ function LanguageMenu({ currentPath, locale, label }: { currentPath: string; loc
           <circle cx="12" cy="12" r="9" />
           <path d="M3 12h18M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z" />
         </svg>
-        <span className="font-mono text-xs uppercase tracking-wide">{current.code.split('-')[0]}</span>
+        <span className="hidden font-mono text-xs uppercase tracking-wide sm:inline">{current.code.split('-')[0]}</span>
       </summary>
       <div className="absolute end-0 top-11 z-[70] w-[24rem] max-sm:fixed max-sm:inset-x-3 max-sm:top-[4.25rem] max-sm:w-auto rounded-xl border border-line bg-bg p-2 shadow-2xl">
         <div className="px-2 pb-1.5 pt-1 text-sm font-medium text-muted">{label}</div>
@@ -130,6 +130,13 @@ export default function Navbar({
       </a>
       <div className="ms-auto flex items-center gap-0.5 sm:gap-1">
         <nav className="me-3 hidden items-center gap-1 border-line pe-3 lg:flex lg:border-e" aria-label={ui.docs}>
+          <a
+            href="/pro"
+            className="me-2 whitespace-nowrap rounded-md border-2 border-rust px-2 py-0.5 text-sm font-semibold leading-tight text-rust hover:bg-rust/10"
+            aria-current={currentPath.endsWith('/pro') ? 'page' : undefined}
+          >
+            Pro
+          </a>
           {LINKS.map((l) => (
             <a
               key={l.href}
@@ -141,11 +148,18 @@ export default function Navbar({
             </a>
           ))}
         </nav>
+        <a
+          href="/pro"
+          className="me-1 whitespace-nowrap rounded-md border-2 border-rust px-1.5 py-0.5 text-[13px] font-semibold leading-tight text-rust hover:bg-rust/10 lg:hidden"
+          aria-current={currentPath.endsWith('/pro') ? 'page' : undefined}
+        >
+          Pro
+        </a>
         <SearchButton ui={ui} compact onOpen={() => setSearchOpen(true)} />
         <LanguageMenu currentPath={currentPath} locale={locale} label={ui.language} />
         <a
           href={REPO_URL}
-          className="inline-flex h-9 w-9 items-center justify-center rounded-md text-fg/80 hover:text-fg"
+          className="hidden h-9 w-9 items-center justify-center rounded-md text-fg/80 hover:text-fg sm:inline-flex"
           aria-label={ui.github}
         >
           <GitHubIcon className="h-[22px] w-[22px]" />
@@ -188,6 +202,9 @@ export default function Navbar({
             </div>
             <nav className="thin-scrollbar flex-1 overflow-y-auto px-3 py-4" aria-label={ui.docs}>
               <div className="mb-4 flex flex-col md:hidden">
+                <a href="/pro" className="mb-1 self-start rounded-md border-2 border-rust px-2 py-0.5 text-sm font-semibold text-rust">
+                  Pro
+                </a>
                 {LINKS.map((l) => (
                   <a key={l.href} href={l.href} className="rounded-md px-2 py-1.5 text-sm font-semibold">
                     {l.title}

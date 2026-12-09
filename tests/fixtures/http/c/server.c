@@ -1,3 +1,5 @@
+#define _GNU_SOURCE 1
+
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>

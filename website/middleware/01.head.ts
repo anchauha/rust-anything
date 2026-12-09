@@ -169,6 +169,6 @@ export default defineMiddleware(async (c, next) => {
   ].join('')
   const info = localeInfo(localeOf(path))
   const htmlOpen = `<html lang="${info.lang}"${'rtl' in info && info.rtl ? ' dir="rtl"' : ''}`
-  const alternates = !found || stripLocale(path) === '/about' ? '' : LOCALE_LINKS(stripLocale(path))
+  const alternates = !found || ['/about', '/pro'].includes(stripLocale(path)) ? '' : LOCALE_LINKS(stripLocale(path))
   rebuild((html.slice(0, headEnd) + tags + alternates + html.slice(headEnd)).replace(/<html lang="en"/, htmlOpen))
 })

@@ -11,6 +11,8 @@ rust-anything bridge <repo> <unit> --batch fn:param    # or: rust-anything refre
 
 `--batch` generates a class that takes the `param` values once and keeps them in Rust: `new FnBatch(items)` (TS, Java), `FnBatch(items)` (Python, Kotlin), `Mod::FnBatch.new(items)` (Ruby), `NewFnBatch(items)` (Go). Per query, `run(<other args>)` returns every result as one array, and `rank(<other args>, min)` returns the item indexes, best first. It runs on all cores, and errors are the original's. Every language except C, PHP, C#, PowerShell and Swift gets batches.
 
+When a port's signature changes so that a batch can no longer serve it (a result type a batch cannot hold, say), `refresh` refuses and names the function. `rust-anything refresh <crate> --no-batch <function>` drops that function's batches (`function:param` for one) from `rust-anything.json` and regenerates without them; repeat it for more. The global allocator stays, since every crate of a batch language has one with or without batches. Add a batch back with `--batch`.
+
 <!-- include: docs/how-it-works.md#hot-paths-keep-the-data-in-rust -->
 
 ## Writing a fast index

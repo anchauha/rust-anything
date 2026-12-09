@@ -1495,13 +1495,14 @@ fn shell_line(args: &[String]) -> String {
         .join(" ")
 }
 
-/// Under `--json` a failure is JSON on stdout too, so a tool reading the output never has to
-/// parse a sentence from stderr.
+/// Under `--json`, or on a subcommand that always prints JSON (`result`), a failure is JSON on
+/// stdout too, so a tool reading the output never has to parse a sentence from stderr.
 fn wants_json() -> bool {
-    std::env::args()
-        .skip(1)
-        .take_while(|a| a != "--")
-        .any(|a| a == "--json" || a == "--json-events")
+    let mut args = std::env::args().skip(1).take_while(|a| a != "--");
+    let first = args.next();
+    first.as_deref() == Some("result")
+        || matches!(first.as_deref(), Some("--json" | "--json-events"))
+        || args.any(|a| a == "--json" || a == "--json-events")
 }
 
 fn error_code(e: &anyhow::Error) -> &'static str {
@@ -1516,6 +1517,8 @@ fn error_code(e: &anyhow::Error) -> &'static str {
         "not_recorded"
     } else if text.contains("is older than the crate's sources") {
         "stale_build"
+    } else if text.starts_with("no kept result") || text.starts_with("the kept result") {
+        "result_not_kept"
     } else if text.starts_with("no folder") || text.contains("No such file or directory") {
         "not_found"
     } else {
@@ -1902,7 +1905,10 @@ fn run() -> Result<ExitCode> {
             for explored in &outcome.explored {
                 say!(
                     "Explored the states of {}",
-                    rust_anything::explore::summary_line(explored)
+                    rust_anything::explore::summary_line(
+                        explored,
+                        rust_anything::explore::Flags::Record
+                    )
                 );
             }
             if let Some(why) = &outcome.explore_skipped {
@@ -3096,7 +3102,9 @@ fn run() -> Result<ExitCode> {
                 } else {
                     say_raw!(
                         "{}",
-                        rust_anything::obligations::evidence::evidence_text(&found)
+                        rust_anything::obligations::evidence::evidence_text_for(
+                            &found, &repo, lang
+                        )
                     );
                 }
                 return Ok(ExitCode::SUCCESS);
@@ -4108,6 +4116,21 @@ mod tests {
                 "rust/x/python/x/_native.abi3.so is older than the crate's sources, so diff would test the previous port; run `rust-anything build rust/x` first"
             )),
             "stale_build"
+        );
+    }
+
+    #[test]
+    fn kept_result_errors_use_result_not_kept_error_code() {
+        assert_eq!(
+            error_code(&anyhow::anyhow!("no kept result `{}`", "a".repeat(64))),
+            "result_not_kept"
+        );
+        assert_eq!(
+            error_code(&anyhow::anyhow!(
+                "the kept result `{}` was changed after it was written",
+                "b".repeat(64)
+            )),
+            "result_not_kept"
         );
     }
 }

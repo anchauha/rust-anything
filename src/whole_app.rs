@@ -374,7 +374,9 @@ pub fn whole_app(root: &Path, report: &Report) -> WholeApp {
     for found in code_entries(root, report) {
         let covered = entry_points.iter().any(|e| {
             e.kind == found.kind
-                && (e.path == found.path || found.path.starts_with(&format!("{}/", e.path)))
+                && (e.path == found.path
+                    || e.path == "."
+                    || found.path.starts_with(&format!("{}/", e.path)))
         });
         if !covered {
             entry_points.push(found);
@@ -887,5 +889,40 @@ mod tests {
         let found: Vec<String> = declared(&dir, Lang::Kotlin).into_iter().collect();
         assert_eq!(found, ["com.google.code.gson:gson"]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_root_csproj_covers_root_csharp_entry_point() {
+        let exe_dir = repo(&[
+            (
+                "App.csproj",
+                "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>\n",
+            ),
+            (
+                "Program.cs",
+                "public class Program { public static void Main(string[] args) {} }\n",
+            ),
+        ]);
+        let report = crate::analyze::analyze(&exe_dir).unwrap();
+        let plan = whole_app(&exe_dir, &report);
+        let paths: Vec<&str> = plan.entry_points.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, ["."], "unexpected duplicate entry points: {paths:?}");
+        std::fs::remove_dir_all(&exe_dir).unwrap();
+
+        let web_dir = repo(&[
+            (
+                "WebApp.csproj",
+                "<Project Sdk=\"Microsoft.NET.Sdk.Web\"></Project>\n",
+            ),
+            (
+                "Program.cs",
+                "var app = app.MapGet(\"/\", () => \"ok\");\napp.Run();\n",
+            ),
+        ]);
+        let report = crate::analyze::analyze(&web_dir).unwrap();
+        let plan = whole_app(&web_dir, &report);
+        let paths: Vec<&str> = plan.entry_points.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, ["."], "unexpected duplicate entry points: {paths:?}");
+        std::fs::remove_dir_all(&web_dir).unwrap();
     }
 }

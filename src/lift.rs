@@ -1436,6 +1436,55 @@ fn trycmd_gaps(repo: &Path, config: Option<&app::Config>) -> Vec<&'static str> {
     gaps
 }
 
+struct ReplayInCi<'a> {
+    kind: AppKind,
+    gaps: &'a [&'a str],
+    across_count: usize,
+    across_lines_tracked: bool,
+    has_reset: bool,
+    has_unordered: bool,
+    has_renamed: bool,
+    key_order: bool,
+}
+
+fn replay_in_ci_detail(info: &ReplayInCi<'_>) -> String {
+    let library = info.kind == AppKind::Library;
+    if !info.gaps.is_empty() && info.kind == AppKind::Cli && !library {
+        format!(
+            "rust/app/tests/app_cases.rs runs the cases with trycmd on `cargo test`, which does not check {}{}: run `rust-anything app replay <repo> --build <the binary>` in CI for those",
+            info.gaps.join(", "),
+            if info.across_count == 0 {
+                String::new()
+            } else {
+                format!(
+                    ", and skips the {} cases a normalizer that spans lines rewrote{}",
+                    info.across_count,
+                    if !info.across_lines_tracked {
+                        " (this recording did not keep which cases those are, so it skips every case with a `[..]`: record again to skip only them)"
+                    } else {
+                        ""
+                    }
+                )
+            }
+        )
+    } else if library {
+        "the recorded cases ran through the units' bindings, which the lift removes: `cargo test` on the crates is what CI keeps; turn the cases that matter into Rust tests".to_string()
+    } else if info.kind == AppKind::Http {
+        "trycmd runs command lines only: run `rust-anything app replay <repo> --build <the binary>` in CI for the HTTP cases".to_string()
+    } else if info.has_reset {
+        "the recording resets state with a --db-reset command before each case, which trycmd cannot run: rust/app/tests/app_cases.rs is ignored on `cargo test`, so run `rust-anything app replay <repo> --build <the binary>` in CI".to_string()
+    } else if info.has_unordered {
+        "rust/app/tests/app_cases.rs runs the cases with trycmd on `cargo test`, which compares line order exactly, so it skips the cases whose order the original's own runs disagreed on: also run `rust-anything app replay <repo> --build <the binary>` in CI for them".to_string()
+    } else if info.has_renamed {
+        "rust/app/tests/app_cases.rs runs the cases with trycmd on `cargo test`, which compares written files by their exact names, so it skips the cases that wrote a file named by a normalized value (a time, an id): also run `rust-anything app replay <repo> --build <the binary>` in CI for them".to_string()
+    } else if info.key_order {
+        "rust/app/tests/app_cases.rs runs the cases with trycmd on `cargo test`, which compares JSON as text: also run `rust-anything app replay <repo> --build <the binary>` in CI for the key-order normalizer".to_string()
+    } else {
+        "rust/app/tests/app_cases.rs runs the recorded cases with trycmd on `cargo test`"
+            .to_string()
+    }
+}
+
 const JOURNAL: &str = "rust/lift-commit.json";
 
 /// The commit of a lift that passed its checks: the checked copy and the folders it is copied
@@ -1863,41 +1912,16 @@ fn lift_app_dir(opts: &LiftOptions) -> Result<LiftOutcome> {
         } else {
             Mark::Pass
         },
-        if !gaps.is_empty() && state.kind == AppKind::Cli && !library {
-            format!(
-                "rust/app/tests/app_cases.rs runs the cases with trycmd on `cargo test`, which does not check {}{}: run `rust-anything app replay <repo> --build <the binary>` in CI for those",
-                gaps.join(", "),
-                if across.is_empty() {
-                    String::new()
-                } else {
-                    format!(
-                        ", and skips the {} cases a normalizer that spans lines rewrote{}",
-                        across.len(),
-                        if config.as_ref().is_some_and(|c| c.across_lines.is_none()) {
-                            " (this recording did not keep which cases those are, so it skips every case with a `[..]`: record again to skip only them)"
-                        } else {
-                            ""
-                        }
-                    )
-                }
-            )
-        } else {
-            String::from(if library {
-            "the recorded cases ran through the units' bindings, which the lift removes: `cargo test` on the crates is what CI keeps; turn the cases that matter into Rust tests"
-        } else if state.kind == AppKind::Http {
-            "trycmd runs command lines only: run `rust-anything app replay <repo> --build <the binary>` in CI for the HTTP cases"
-        } else if reset.is_some() {
-            "the recording resets state with a --db-reset command before each case, which trycmd cannot run: rust/app/tests/app_cases.rs is ignored on `cargo test`, so run `rust-anything app replay <repo> --build <the binary>` in CI"
-        } else if !unordered.is_empty() {
-            "rust/app/tests/app_cases.rs runs the cases with trycmd on `cargo test`, which compares line order exactly, so it skips the cases whose order the original's own runs disagreed on: also run `rust-anything app replay` in CI for them"
-        } else if !renamed.is_empty() {
-            "rust/app/tests/app_cases.rs runs the cases with trycmd on `cargo test`, which compares written files by their exact names, so it skips the cases that wrote a file named by a normalized value (a time, an id): also run `rust-anything app replay` in CI for them"
-        } else if key_order {
-            "rust/app/tests/app_cases.rs runs the cases with trycmd on `cargo test`, which compares JSON as text: also run `rust-anything app replay` in CI for the key-order normalizer"
-        } else {
-            "rust/app/tests/app_cases.rs runs the recorded cases with trycmd on `cargo test`"
-        })
-        },
+        replay_in_ci_detail(&ReplayInCi {
+            kind: state.kind,
+            gaps: &gaps,
+            across_count: across.len(),
+            across_lines_tracked: config.as_ref().is_none_or(|c| c.across_lines.is_some()),
+            has_reset: reset.is_some(),
+            has_unordered: !unordered.is_empty(),
+            has_renamed: !renamed.is_empty(),
+            key_order,
+        }),
     ));
     checklist.extend(target_items(&repo, &stage_app, &target_dir));
     let mut sources = vec![stage_app.join("src")];
@@ -2991,5 +3015,59 @@ mod tests {
             lines[0]
         );
         std::fs::remove_dir_all(&repo).unwrap();
+    }
+
+    #[test]
+    fn replay_in_ci_hints_always_name_build_when_suggesting_app_replay() {
+        let base = ReplayInCi {
+            kind: AppKind::Cli,
+            gaps: &[],
+            across_count: 0,
+            across_lines_tracked: true,
+            has_reset: false,
+            has_unordered: false,
+            has_renamed: false,
+            key_order: false,
+        };
+        assert!(!replay_in_ci_detail(&base).contains("app replay"));
+        for case in [
+            ReplayInCi {
+                gaps: &["the float tolerance"],
+                ..base
+            },
+            ReplayInCi {
+                kind: AppKind::Http,
+                ..base
+            },
+            ReplayInCi {
+                has_reset: true,
+                ..base
+            },
+            ReplayInCi {
+                has_unordered: true,
+                ..base
+            },
+            ReplayInCi {
+                has_renamed: true,
+                ..base
+            },
+            ReplayInCi {
+                key_order: true,
+                ..base
+            },
+        ] {
+            let detail = replay_in_ci_detail(&case);
+            assert!(
+                detail.contains("`rust-anything app replay <repo> --build <the binary>`"),
+                "{detail}"
+            );
+        }
+        assert!(
+            replay_in_ci_detail(&ReplayInCi {
+                kind: AppKind::Library,
+                ..base
+            })
+            .contains("turn the cases that matter into Rust tests")
+        );
     }
 }

@@ -73,6 +73,113 @@
   min-width: 0;
   padding-top: 8px;
 }
+.announce {
+  --announce-angle: 0deg;
+  position: relative;
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 22px;
+  padding: 5px 8px 5px 5px;
+  border: 1.5px solid transparent;
+  border-radius: 999px;
+  background:
+    linear-gradient(var(--bg), var(--bg)) padding-box,
+    conic-gradient(
+        from var(--announce-angle),
+        var(--line) 0deg,
+        var(--line) 200deg,
+        color-mix(in srgb, var(--rust) 45%, var(--line)) 270deg,
+        var(--rust) 330deg,
+        #ffb48a 345deg,
+        var(--line) 360deg
+      )
+      border-box;
+  color: var(--fg);
+  font-size: 14px;
+  line-height: 1.3;
+  text-decoration: none;
+  animation: announce-spin 4s linear infinite;
+  transition:
+    box-shadow 0.25s,
+    transform 0.25s;
+}
+@property --announce-angle {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: 0deg;
+}
+@keyframes announce-spin {
+  to {
+    --announce-angle: 360deg;
+  }
+}
+.announce:hover {
+  animation-duration: 1.6s;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--rust) 12%, transparent),
+    0 6px 24px -8px color-mix(in srgb, var(--rust) 55%, transparent);
+  transform: translateY(-1px);
+}
+.announce:focus-visible {
+  outline: 2px solid var(--rust);
+  outline-offset: 3px;
+}
+.announce-tag {
+  flex: none;
+  padding: 2px 7px;
+  border: 2px solid var(--rust);
+  border-radius: 6px;
+  color: var(--rust);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  transition:
+    background-color 0.25s,
+    color 0.25s;
+}
+.announce:hover .announce-tag {
+  background: var(--rust);
+  color: #fff;
+}
+.announce-text {
+  min-width: 0;
+}
+.announce-go {
+  display: inline-flex;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  color: var(--muted, var(--fg));
+  transition:
+    transform 0.25s,
+    color 0.25s,
+    background-color 0.25s;
+}
+.announce:hover .announce-go {
+  transform: translateX(3px);
+  background: color-mix(in srgb, var(--rust) 16%, transparent);
+  color: var(--rust);
+}
+@media (prefers-reduced-motion: reduce) {
+  .announce {
+    animation: none;
+    transition: none;
+  }
+  .announce:hover {
+    transform: none;
+  }
+  .announce-go,
+  .announce-tag {
+    transition: none;
+  }
+  .announce:hover .announce-go {
+    transform: none;
+  }
+}
 .hero h1 {
   font-family: var(--font-display);
   font-weight: 600;
@@ -1696,7 +1803,15 @@
   stroke-width: 2px;
   stroke-linecap: round;
   stroke-dasharray: 22 78;
+  filter: drop-shadow(0 0 3px color-mix(in srgb, var(--rust) 70%, transparent));
   animation: agent-trail 14s linear infinite;
+}
+.agent-trail rect.tail {
+  stroke: color-mix(in srgb, var(--rust) 35%, transparent);
+  stroke-width: 1.5px;
+  stroke-dasharray: 40 60;
+  filter: none;
+  animation-name: agent-tail;
 }
 @keyframes agent-trail {
   from {
@@ -1704,6 +1819,33 @@
   }
   to {
     stroke-dashoffset: -78;
+  }
+}
+@keyframes agent-tail {
+  from {
+    stroke-dashoffset: 40;
+  }
+  to {
+    stroke-dashoffset: -60;
+  }
+}
+.agent-prompt {
+  transition:
+    border-color 0.25s,
+    box-shadow 0.25s;
+}
+.agent-prompt:hover {
+  border-color: color-mix(in srgb, var(--rust) 35%, var(--line));
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--rust) 8%, transparent),
+    0 10px 32px -14px color-mix(in srgb, var(--rust) 55%, transparent);
+}
+.agent-prompt:hover .agent-head button {
+  border-color: var(--rust);
+  color: var(--rust);
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-prompt {
+    transition: none;
   }
 }
 .agent-trail .walker {

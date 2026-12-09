@@ -88,7 +88,7 @@ pub fn code_lines(text: &str, comment: &[&str]) -> usize {
     count
 }
 
-fn ruby_block_marker(raw: &str, marker: &str) -> bool {
+pub(crate) fn ruby_block_marker(raw: &str, marker: &str) -> bool {
     raw.strip_prefix(marker)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
 }

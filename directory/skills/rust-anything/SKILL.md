@@ -114,6 +114,7 @@ rust-anything analyze <repo> --json            # you: schema rust-anything/analy
 ```sh
 rust-anything bridge <repo> <unit-id> --end-state <replace|bindings|scaffold>   # crate in <repo>/rust/<name>; never overwrites
 rust-anything record <crate>                   # the original's behavior on edge-case inputs -> cases.jsonl
+rust-anything cases <crate>                    # what the recording holds: kinds per parameter, share that throws
 ```
 
 - If the original has tests, record their calls too: `record <crate> --from-tests -- npx jest`

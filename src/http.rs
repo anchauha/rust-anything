@@ -2538,11 +2538,15 @@ pub(crate) fn response_is_binary(doc: &DocumentMut) -> bool {
         .unwrap_or(false)
 }
 
+fn record_hint(repo: &Path) -> String {
+    format!("rust-anything app record {} --http", app::cli_path(repo))
+}
+
 /// The recorded requests, as `METHOD /path` without the query, in case order.
-pub(crate) fn recorded_routes(repo: &Path) -> Result<Vec<String>> {
+pub(crate) fn recorded_routes(repo: &Path, repo_arg: &Path) -> Result<Vec<String>> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
-    for spec in load_specs(&app::cases_dir(repo).join(HTTP_DIR))? {
+    for spec in load_specs(&app::cases_dir(repo).join(HTTP_DIR), &record_hint(repo_arg))? {
         let path = spec
             .recorded_path
             .split('?')
@@ -2558,11 +2562,12 @@ pub(crate) fn recorded_routes(repo: &Path) -> Result<Vec<String>> {
 }
 
 /// The curl examples in the docs no recorded case sends, as `METHOD /path`.
-pub(crate) fn unrecorded_examples(repo: &Path) -> Result<Vec<String>> {
-    let recorded: BTreeSet<String> = load_specs(&app::cases_dir(repo).join(HTTP_DIR))?
-        .iter()
-        .map(|s| req_key(&s.req))
-        .collect();
+pub(crate) fn unrecorded_examples(repo: &Path, repo_arg: &Path) -> Result<Vec<String>> {
+    let recorded: BTreeSet<String> =
+        load_specs(&app::cases_dir(repo).join(HTTP_DIR), &record_hint(repo_arg))?
+            .iter()
+            .map(|s| req_key(&s.req))
+            .collect();
     let mut seen = BTreeSet::new();
     Ok(
         app::scan_examples(repo, |line, doc_dir| parse_curl(line, repo, doc_dir))
@@ -2575,7 +2580,7 @@ pub(crate) fn unrecorded_examples(repo: &Path) -> Result<Vec<String>> {
 
 /// Response headers whose value differed between the original's own runs in some recorded case.
 pub(crate) fn noisy_headers(repo: &Path) -> BTreeSet<String> {
-    load_specs(&app::cases_dir(repo).join(HTTP_DIR))
+    load_specs(&app::cases_dir(repo).join(HTTP_DIR), &record_hint(repo))
         .unwrap_or_default()
         .iter()
         .flat_map(|spec| &spec.headers)
@@ -2644,14 +2649,16 @@ pub(crate) fn read_inputs_for_test(path: &Path) -> Result<Vec<(Option<String>, R
     )
 }
 
-fn load_specs(dir: &Path) -> Result<Vec<Spec>> {
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
-        .with_context(|| {
-            format!(
-                "no HTTP cases in {}: run `rust-anything app record` first",
-                dir.display()
-            )
-        })?
+fn load_specs(dir: &Path, record: &str) -> Result<Vec<Spec>> {
+    let no_cases = || format!("no HTTP cases in {}: run `{record}` first", dir.display());
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => bail!("{}", no_cases()),
+        Err(error) => {
+            return Err(error).with_context(|| format!("reading HTTP cases in {}", dir.display()));
+        }
+    };
+    let mut paths: Vec<PathBuf> = entries
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "toml"))
@@ -2663,7 +2670,7 @@ fn load_specs(dir: &Path) -> Result<Vec<Spec>> {
         .iter()
         .map(|p| load_spec(dir, p))
         .collect::<Result<Vec<_>>>()?;
-    ensure!(!specs.is_empty(), "no HTTP cases in {}", dir.display());
+    ensure!(!specs.is_empty(), "{}", no_cases());
     Ok(specs)
 }
 
@@ -2681,7 +2688,7 @@ pub(crate) fn replay(
     // empty folder before the recorded-name check below can count them; with names on record the
     // empty list is what it should be, and each name is counted as a case that did not pass
     // (review of #1848).
-    let mut specs = match load_specs(&dir.join(HTTP_DIR)) {
+    let mut specs = match load_specs(&dir.join(HTTP_DIR), &record_hint(repo)) {
         Ok(specs) => specs,
         Err(error) if config.recorded.is_empty() => return Err(error),
         Err(_) => Vec::new(),

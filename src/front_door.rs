@@ -976,7 +976,7 @@ pub fn front_door_as(opts: &FrontDoorOptions, command_flag: &str) -> Result<Fron
             http.port.is_none(),
             "the front door starts the original on a port of its own: make the original take its port from PORT or `{{port}}` in its command, then record again without --port"
         );
-        let routes = crate::http::recorded_routes(&repo)?;
+        let routes = crate::http::recorded_routes(&repo, opts.repo)?;
         let state = State {
             schema: SCHEMA.to_string(),
             name: config.name.clone(),

@@ -609,7 +609,15 @@ impl<'a> Visit<'a> for Collector {
                     // What `bridge` keeps for reading the environment (`lang::effects`), so
                     // `analyze` does not call the unit ready over the same calls.
                     (Some("process"), "cwd")
-                    | (Some("os"), "homedir" | "hostname" | "tmpdir" | "userInfo") => {
+                    | (
+                        Some("os"),
+                        "homedir"
+                        | "hostname"
+                        | "tmpdir"
+                        | "userInfo"
+                        | "cpus"
+                        | "availableParallelism",
+                    ) => {
                         self.add(Risk::SharedState, it.span);
                     }
                     (Some("Math"), "round")
@@ -709,7 +717,15 @@ impl<'a> Visit<'a> for Collector {
     }
 
     fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
-        if it.property.name == "env" && identifier(&it.object) == Some("process") {
+        // The identity calls of `process` (`getuid`, `geteuid`, `getgid`, `getegid`, `getgroups`)
+        // read the running process as `pid` and `ppid` do: `bridge` keeps such an export for the
+        // same reason (`lang::effects`), so `analyze` must list the risk beside it.
+        if identifier(&it.object) == Some("process")
+            && matches!(
+                it.property.name.as_str(),
+                "env" | "pid" | "ppid" | "getuid" | "geteuid" | "getgid" | "getegid" | "getgroups"
+            )
+        {
             self.add(Risk::SharedState, it.span);
         }
         if matches!(it.property.name.as_str(), "indices" | "lastIndex") {
@@ -1009,7 +1025,28 @@ mod tests {
             ("export const a = () => process.env.HOME", Risk::SharedState),
             ("export const a = () => os.homedir()", Risk::SharedState),
             ("export const a = () => os.tmpdir()", Risk::SharedState),
+            ("export const a = () => os.cpus().length", Risk::SharedState),
+            (
+                "export const a = () => os.availableParallelism()",
+                Risk::SharedState,
+            ),
             ("export const a = () => process.cwd()", Risk::SharedState),
+            ("export const a = () => process.pid", Risk::SharedState),
+            ("export const a = () => process.ppid", Risk::SharedState),
+            ("export const a = () => process.getuid()", Risk::SharedState),
+            (
+                "export const a = () => process.geteuid()",
+                Risk::SharedState,
+            ),
+            ("export const a = () => process.getgid()", Risk::SharedState),
+            (
+                "export const a = () => process.getegid()",
+                Risk::SharedState,
+            ),
+            (
+                "export const a = () => process.getgroups()",
+                Risk::SharedState,
+            ),
             (
                 "export const a = () => process.hrtime()",
                 Risk::ClockAndRandom,
@@ -1049,6 +1086,8 @@ mod tests {
             "export const a = (x: number, y: number) => x === y",
             "const k = 1\nexport const a = () => k",
             "export const a = (n: number) => n.toString()",
+            // A `process` of the code's own is not the running process.
+            "export const a = (h: Registry) => h.process.getuid()",
         ] {
             assert!(scan("t.ts", code).risks.is_empty(), "{code}");
         }
