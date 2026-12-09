@@ -1486,7 +1486,7 @@ pub fn spawns_check(crate_dir: &Path, manifest: &Manifest) -> Check {
 }
 
 /// Tests and assertions in the crate (`src/` without the bindings, and `tests/`).
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TestCounts {
     #[serde(default)]
     pub tests: usize,
@@ -1510,6 +1510,10 @@ pub struct TestCounts {
     /// trusts the recording that gate passed on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dropped_accepted: Option<u64>,
+    /// Entries of `known-failures.txt` as `<function> <case>`; `None` in a baseline saved before
+    /// they were kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub known_failures: Option<Vec<String>>,
 }
 
 pub fn test_counts(crate_dir: &Path) -> TestCounts {
@@ -1560,6 +1564,13 @@ pub fn test_counts(crate_dir: &Path) -> TestCounts {
         },
         known_diffs_accepted: None,
         dropped_accepted: None,
+        known_failures: Some(
+            crate::known_failures::read(crate_dir)
+                .unwrap_or_default()
+                .iter()
+                .map(crate::known_failures::Entry::id)
+                .collect(),
+        ),
     }
 }
 
@@ -1808,6 +1819,9 @@ pub struct GateOutcome {
     /// Recorded cases the behavior check matched, as numbers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub behavior: Option<crate::audit::Count>,
+    /// Passing, known-failing (`known-failures.txt`) and failing cases, when behavior ran.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<crate::known_failures::Progress>,
     pub checks: Vec<Check>,
     /// Recorded cases the behavior check matched, for the audit log.
     #[serde(skip)]
@@ -1836,6 +1850,12 @@ pub struct GateOptions {
     /// `--held-out-seed N`: draw the held-out inputs from this seed, to replay a failure; the
     /// clock otherwise, on every run.
     pub held_out_seed: Option<u64>,
+    /// `--accept-known-failures N`: N entries were added to `known-failures.txt` since the last
+    /// passing gate, and that is meant.
+    pub accept_known_failures: Option<usize>,
+    /// `--accept-missing-baseline REASON`: the tests baseline is gone although the last gate here
+    /// passed, for this reason.
+    pub accept_missing_baseline: Option<String>,
 }
 
 impl Default for GateOptions {
@@ -1846,6 +1866,8 @@ impl Default for GateOptions {
             accept_dropped: None,
             held_out_cases: HELD_OUT_CASES,
             held_out_seed: None,
+            accept_known_failures: None,
+            accept_missing_baseline: None,
         }
     }
 }
@@ -1859,6 +1881,9 @@ pub fn text(outcome: &GateOutcome) -> String {
     let _ = writeln!(out, "{}", outcome.comparison.line());
     if let Some(line) = outcome.comparison.messages_line() {
         let _ = writeln!(out, "{line}");
+    }
+    if let Some(p) = &outcome.progress {
+        let _ = writeln!(out, "progress: {}", p.line());
     }
     for note in &outcome.notes {
         let _ = writeln!(out, "note: {note}");
@@ -1942,6 +1967,12 @@ pub fn gate_with(
         !(opts.held_out_cases == 0 && opts.held_out_seed.is_some()),
         "--held-out-seed replays held-out inputs, and --held-out-cases 0 turns them off: drop one"
     );
+    anyhow::ensure!(
+        opts.accept_missing_baseline
+            .as_deref()
+            .is_none_or(|r| !r.trim().is_empty()),
+        "--accept-missing-baseline needs a reason: why the tests baseline is gone"
+    );
     let stamp = crate::state::Stamp::new(crate_dir, "gate");
     let mut outcome = run(crate_dir, node_args, opts)?;
     let repo = crate::rules::repo_of(crate_dir);
@@ -1960,6 +1991,23 @@ pub fn gate_with(
     outcome.behavior = outcome
         .cases
         .map(|(matched, total)| crate::audit::Count { matched, total });
+    if let Some(p) = &outcome.progress {
+        let run = crate::known_failures::Run {
+            at: stamp.at.clone(),
+            commit: crate::audit::commit(&repo),
+            passing: p.passing,
+            known_failing: p.known_failing,
+            failing: p.failing,
+            total: p.total,
+            passed: outcome.passed,
+        };
+        if let Err(e) = crate::known_failures::append(crate_dir, run) {
+            eprintln!(
+                "warning: {} was not written: {e:#}",
+                crate::known_failures::HISTORY
+            );
+        }
+    }
     outcome.stamp = stamp;
     crate::audit::gate(crate_dir, &outcome);
     crate::state::save(crate_dir, crate::state::LAST_GATE, &outcome);
@@ -2014,6 +2062,7 @@ fn lifted_problems(crate_dir: &Path) -> Vec<String> {
 fn static_checks(
     crate_dir: &Path,
     manifest: &Manifest,
+    opts: &GateOptions,
     checks: &mut Vec<Check>,
     notes: &mut Vec<String>,
 ) {
@@ -2026,12 +2075,16 @@ fn static_checks(
     error_paths.retain(|c| c.name != "panics");
     checks.extend(error_paths);
     checks.push(panics_check(crate_dir, manifest));
-    if tests_baseline(crate_dir).is_none() && passed_before(crate_dir, &manifest.crate_name) {
-        notes.push(
-            "the tests baseline is missing although this crate passed gate before: tests or \
-             assertions removed since then are not noticed"
-                .into(),
-        );
+    if tests_baseline(crate_dir).is_none() {
+        if last_gate_passed_here(crate_dir) {
+            checks.extend(missing_baseline_check(crate_dir, opts, notes));
+        } else if passed_before(crate_dir, &manifest.crate_name) {
+            notes.push(
+                "the tests baseline is missing although this crate passed gate before: tests or \
+                 assertions removed since then are not noticed"
+                    .into(),
+            );
+        }
     }
     let (literals, infallible) = marker_counts(crate_dir);
     if literals + infallible > 0 {
@@ -2040,6 +2093,119 @@ fn static_checks(
             literals, infallible
         ));
     }
+}
+
+/// Whether the last gate run in this folder passed, or failed on the missing baseline: a passing
+/// gate saved the baseline, so one missing now was deleted, not never made (a fresh clone has
+/// neither file). A gate that failed on it keeps saying so until it is restored or accepted.
+fn last_gate_passed_here(crate_dir: &Path) -> bool {
+    crate::state::load::<serde_json::Value>(crate_dir, crate::state::LAST_GATE).is_some_and(|g| {
+        g["passed"] == true
+            || g["failed"]
+                .as_array()
+                .is_some_and(|f| f.iter().any(|n| n == "tests baseline"))
+    })
+}
+
+/// The tests baseline is gone although the last gate here passed and saved it: the `tests` check
+/// would compare with nothing, so tests removed since then would pass unseen. Fails unless
+/// `--accept-missing-baseline` gives the reason, which goes into the verdict and the audit log.
+fn missing_baseline_check(
+    crate_dir: &Path,
+    opts: &GateOptions,
+    notes: &mut Vec<String>,
+) -> Option<Check> {
+    if let Some(reason) = &opts.accept_missing_baseline {
+        notes.push(format!(
+            "{TESTS_BASELINE} was missing although the last gate here passed: accepted with \
+             --accept-missing-baseline: {}",
+            reason.trim()
+        ));
+        return None;
+    }
+    Some(Check {
+        name: "tests baseline",
+        passed: false,
+        detail: format!(
+            "{TESTS_BASELINE} is missing although the last gate here passed and saved it: tests \
+             or assertions removed since then would not be noticed"
+        ),
+        fix: Some(format!(
+            "restore {TESTS_BASELINE}, or if you know why it is gone run `rust-anything gate {} \
+             --accept-missing-baseline \"<reason>\"` (the reason goes into the audit log)",
+            crate::app::cli_path(crate_dir)
+        )),
+    })
+}
+
+/// What gate says about `known-failures.txt`: a listed case that no longer fails, or entries
+/// added since the last passing gate (unless `--accept-known-failures` names how many), fail.
+/// `None` when nothing is listed.
+fn known_failures_check(
+    crate_dir: &Path,
+    p: &crate::known_failures::Progress,
+    opts: &GateOptions,
+    notes: &mut Vec<String>,
+) -> Option<Check> {
+    use crate::known_failures::FILE;
+    if p.listed == 0 {
+        return None;
+    }
+    let mut problems = p.fixed_lines();
+    let before = tests_baseline(crate_dir).and_then(|b| b.known_failures);
+    let added = before.map(|before| {
+        let before: HashSet<String> = before.into_iter().collect();
+        crate::known_failures::read(crate_dir)
+            .unwrap_or_default()
+            .iter()
+            .filter(|e| !before.contains(&e.id()))
+            .count()
+    });
+    let said = opts.accept_known_failures.unwrap_or(0);
+    match added {
+        Some(added) if added > said => problems.push(format!(
+            "{added} {} added to {FILE} since the last passing gate: a case that fails now and \
+             passed before is a regression, not a known failure. Fix the port; if the cases are \
+             meant to fail for now, run `rust-anything gate {} --accept-known-failures {added}`",
+            if added == 1 {
+                "entry was"
+            } else {
+                "entries were"
+            },
+            crate::app::cli_path(crate_dir)
+        )),
+        Some(added) if added > 0 => notes.push(format!(
+            "{added} {} added to {FILE}: accepted with --accept-known-failures",
+            if added == 1 { "entry" } else { "entries" }
+        )),
+        Some(_) => {}
+        None => notes.push(format!(
+            "{} {} in {FILE} not compared with a passing gate (no baseline yet): review the list \
+             like code",
+            p.listed,
+            if p.listed == 1 { "entry" } else { "entries" }
+        )),
+    }
+    let passed = problems.is_empty();
+    Some(Check {
+        name: "known failures",
+        passed,
+        detail: if passed {
+            format!(
+                "{} of {} fail as listed in {FILE}; the list is the work left",
+                p.known_failing,
+                crate::report::count(p.total, "case")
+            )
+        } else {
+            problems.join("\n")
+        },
+        fix: (!p.fixed.is_empty()).then(|| {
+            format!(
+                "delete those lines, or run `rust-anything diff {} --prune-known-failures`",
+                crate::app::cli_path(crate_dir)
+            )
+        }),
+    })
 }
 
 /// Whether the audit log has a passing gate of this crate.
@@ -2205,7 +2371,13 @@ fn lifted_checks(crate_dir: &Path, app: &str) -> Result<GateOutcome> {
     let mut notes = Vec::new();
     let mut ran = vec!["fmt", "clippy", "cargo test", "unsafe", "ported"];
     if let Ok(manifest) = Manifest::load(crate_dir) {
-        static_checks(crate_dir, &manifest, &mut checks, &mut notes);
+        static_checks(
+            crate_dir,
+            &manifest,
+            &GateOptions::default(),
+            &mut checks,
+            &mut notes,
+        );
         ran.extend([
             "size",
             "literals",
@@ -2276,7 +2448,7 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
     let mut sent = 0;
     emit(crate_dir, &checks, &mut sent);
 
-    static_checks(crate_dir, &manifest, &mut checks, &mut notes);
+    static_checks(crate_dir, &manifest, opts, &mut checks, &mut notes);
     emit(crate_dir, &checks, &mut sent);
     let built = harness::build(crate_dir);
     let built_ok = built.is_ok();
@@ -2297,6 +2469,7 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
     checks.push(coverage_check(crate_dir, &manifest));
 
     let mut accepted_known = None;
+    let mut progress = None;
     if !crate_dir.join(CASES).exists() {
         checks.push(Check {
             fix: None,
@@ -2305,14 +2478,14 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
             detail: "no recorded cases: run `rust-anything record` first".into(),
         });
     } else if built_ok {
-        match harness::diff(&DiffOptions {
+        match crate::known_failures::diff(&DiffOptions {
             crate_dir,
             module: None,
             ignore_key_order: false,
             float_tolerance: None,
             node_args,
         }) {
-            Ok(mut d) => {
+            Ok((mut d, known)) => {
                 cases = Some((d.passed, d.total));
                 checks.push(Check {
                     fix: None,
@@ -2337,12 +2510,23 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
                     fix: None,
                     name: "behavior",
                     passed: d.failed == 0,
-                    detail: format!(
-                        "{}{}{}",
-                        behavior_detail(d.passed, d.total, d.accepted),
-                        harness::compared_of_available(d.total, &d.left_out),
-                        engine_limits_note(d.engine_limits)
-                    ),
+                    detail: {
+                        let detail = format!(
+                            "{}{}{}",
+                            behavior_detail(d.passed, d.total, d.accepted),
+                            harness::compared_of_available(d.total, &d.left_out),
+                            engine_limits_note(d.engine_limits)
+                        );
+                        if known.known_failing == 0 {
+                            detail
+                        } else {
+                            format!(
+                                "{detail}; {} more listed in {}",
+                                crate::report::count(known.known_failing, "known failure"),
+                                crate::known_failures::FILE
+                            )
+                        }
+                    },
                 });
                 if !d.batches.is_empty() {
                     let passed = d.batches.iter().all(crate::batch_check::BatchDiff::ok);
@@ -2375,10 +2559,24 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
                     }
                     checks.push(c);
                 }
-                if d.failed == 0
+                checks.extend(known_failures_check(crate_dir, &known, opts, &mut notes));
+                let clean = d.failed == 0
                     && d.missing.is_empty()
-                    && d.batches.iter().all(crate::batch_check::BatchDiff::ok)
-                {
+                    && d.batches.iter().all(crate::batch_check::BatchDiff::ok);
+                if clean && known.known_failing > 0 {
+                    checks.push(Check {
+                        fix: None,
+                        name: "held-out",
+                        passed: true,
+                        detail: format!(
+                            "skipped: {} in {} still fail{}, and held-out inputs would only find \
+                             them again; it runs once the list is empty",
+                            crate::report::count(known.known_failing, "listed case"),
+                            crate::known_failures::FILE,
+                            if known.known_failing == 1 { "s" } else { "" }
+                        ),
+                    });
+                } else if clean {
                     // The held-out check takes a while: show what is known first.
                     emit(crate_dir, &checks, &mut sent);
                     let mut used = Vec::new();
@@ -2392,6 +2590,7 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
                     ));
                     d.stale_known.retain(|e| !used.contains(e));
                 }
+                progress = Some(known);
                 if !d.stale_known.is_empty() {
                     checks.push(Check {
                         fix: None,
@@ -2431,6 +2630,7 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
         passed,
         checks,
         cases,
+        progress,
         comparison: crate::recording::Loosening::read(crate_dir),
         notes,
         ..GateOutcome::default()
@@ -4803,6 +5003,7 @@ mod tests {
             stamp: crate::state::Stamp::default(),
             failed: vec!["size"],
             behavior: None,
+            progress: None,
             checks: vec![check],
             comparison: Default::default(),
             notes: Vec::new(),
@@ -4926,6 +5127,7 @@ mod tests {
             stamp: crate::state::Stamp::default(),
             failed: Vec::new(),
             behavior: None,
+            progress: None,
             checks: vec![
                 Check {
                     name: "tests",
@@ -4986,6 +5188,7 @@ mod tests {
             stamp: crate::state::Stamp::default(),
             failed: Vec::new(),
             behavior: None,
+            progress: None,
             checks: Vec::new(),
             comparison: crate::recording::Loosening {
                 unchecked_messages,
@@ -5013,6 +5216,7 @@ mod tests {
             stamp: crate::state::Stamp::default(),
             failed: Vec::new(),
             behavior: None,
+            progress: None,
             checks: vec![
                 Check {
                     name: "ported",
@@ -6216,5 +6420,197 @@ mod guard_tests {
             );
             assert!(findings.is_empty(), "{inside}: {findings:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod known_failures_tests {
+    use super::*;
+    use crate::known_failures::{Fixed, Progress};
+
+    fn progress(listed: usize, fixed: Vec<Fixed>) -> Progress {
+        Progress {
+            passing: 6,
+            known_failing: 3,
+            failing: 0,
+            total: 10,
+            listed,
+            fixed,
+        }
+    }
+
+    fn baseline(dir: &Path, known_failures: Option<Vec<String>>) {
+        std::fs::create_dir_all(dir.join(".rust-anything")).unwrap();
+        let counts = TestCounts {
+            known_failures,
+            ..TestCounts::default()
+        };
+        std::fs::write(
+            dir.join(TESTS_BASELINE),
+            serde_json::to_string(&counts).unwrap(),
+        )
+        .unwrap();
+    }
+
+    /// A list of `n` entries, `f 000...0` to `f 000...n-1`, and their ids.
+    fn listed(dir: &Path, n: usize) -> Vec<String> {
+        let ids: Vec<String> = (0..n).map(|i| format!("f {i:016x}")).collect();
+        std::fs::write(
+            dir.join(crate::known_failures::FILE),
+            ids.iter().map(|id| format!("{id}\n")).collect::<String>(),
+        )
+        .unwrap();
+        ids
+    }
+
+    #[test]
+    fn a_listed_case_that_passes_fails_with_the_line_to_delete() {
+        let dir = crate::app::temp_dir("known-failures-fixed").unwrap();
+        let mut notes = Vec::new();
+        let opts = GateOptions::default();
+        assert!(known_failures_check(&dir, &progress(0, vec![]), &opts, &mut notes).is_none());
+        let ids = listed(&dir, 4);
+        baseline(&dir, Some(ids));
+        let fixed = vec![Fixed {
+            line: 7,
+            entry: "f 0123456789abcdef".into(),
+        }];
+        let c = known_failures_check(&dir, &progress(4, fixed), &opts, &mut notes).unwrap();
+        assert!(!c.passed, "{c:?}");
+        assert!(
+            c.detail
+                .contains("known-failures.txt:7: `f 0123456789abcdef` no longer fails"),
+            "{}",
+            c.detail
+        );
+        assert!(
+            c.fix
+                .as_deref()
+                .is_some_and(|f| f.contains("--prune-known-failures")),
+            "{c:?}"
+        );
+        let c = known_failures_check(&dir, &progress(4, vec![]), &opts, &mut notes).unwrap();
+        assert!(c.passed, "{c:?}");
+        assert_eq!(
+            c.detail,
+            "3 of 10 cases fail as listed in known-failures.txt; the list is the work left"
+        );
+        assert!(notes.is_empty(), "{notes:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn entries_added_since_the_last_passing_gate_fail_until_accepted_by_number() {
+        let dir = crate::app::temp_dir("known-failures-added").unwrap();
+        let mut notes = Vec::new();
+        let none = GateOptions::default();
+        let ids = listed(&dir, 5);
+        known_failures_check(&dir, &progress(5, vec![]), &none, &mut notes).unwrap();
+        assert!(
+            notes[0].contains("5 entries in known-failures.txt not compared"),
+            "{notes:?}"
+        );
+        baseline(&dir, Some(ids[..3].to_vec()));
+        let c = known_failures_check(&dir, &progress(5, vec![]), &none, &mut notes).unwrap();
+        assert!(!c.passed, "{c:?}");
+        assert!(
+            c.detail.contains("2 entries were added")
+                && c.detail.contains("--accept-known-failures 2"),
+            "{}",
+            c.detail
+        );
+        let said = GateOptions {
+            accept_known_failures: Some(2),
+            ..GateOptions::default()
+        };
+        notes.clear();
+        let c = known_failures_check(&dir, &progress(5, vec![]), &said, &mut notes).unwrap();
+        assert!(c.passed, "{c:?}");
+        assert_eq!(
+            notes,
+            vec!["2 entries added to known-failures.txt: accepted with --accept-known-failures"]
+        );
+        // Swapping a fixed entry for a new one keeps the count but is still an added entry.
+        let mut swapped = ids[1..].to_vec();
+        swapped.push("g 0000000000000009".into());
+        baseline(&dir, Some(ids));
+        std::fs::write(
+            dir.join(crate::known_failures::FILE),
+            swapped
+                .iter()
+                .map(|id| format!("{id}\n"))
+                .collect::<String>(),
+        )
+        .unwrap();
+        let c = known_failures_check(&dir, &progress(5, vec![]), &none, &mut notes).unwrap();
+        assert!(c.detail.contains("1 entry was added"), "{c:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_baseline_deleted_after_a_passing_gate_blocks_unless_a_reason_is_given() {
+        let dir = crate::app::temp_dir("missing-baseline").unwrap();
+        assert!(!last_gate_passed_here(&dir));
+        crate::state::save(
+            &dir,
+            crate::state::LAST_GATE,
+            &serde_json::json!({"passed": false}),
+        );
+        assert!(!last_gate_passed_here(&dir));
+        crate::state::save(
+            &dir,
+            crate::state::LAST_GATE,
+            &serde_json::json!({"passed": true}),
+        );
+        assert!(last_gate_passed_here(&dir));
+        crate::state::save(
+            &dir,
+            crate::state::LAST_GATE,
+            &serde_json::json!({"passed": false, "failed": ["fmt", "tests baseline"]}),
+        );
+        assert!(
+            last_gate_passed_here(&dir),
+            "running gate again does not clear it"
+        );
+        let mut notes = Vec::new();
+        let c = missing_baseline_check(&dir, &GateOptions::default(), &mut notes).unwrap();
+        assert!(!c.passed && c.name == "tests baseline", "{c:?}");
+        assert!(
+            c.fix
+                .as_deref()
+                .is_some_and(|f| f.contains("--accept-missing-baseline")),
+            "{c:?}"
+        );
+        let said = GateOptions {
+            accept_missing_baseline: Some(" moved the crate ".into()),
+            ..GateOptions::default()
+        };
+        assert!(missing_baseline_check(&dir, &said, &mut notes).is_none());
+        assert!(
+            notes[0].ends_with("accepted with --accept-missing-baseline: moved the crate"),
+            "{notes:?}"
+        );
+        let blank = GateOptions {
+            accept_missing_baseline: Some("  ".into()),
+            ..GateOptions::default()
+        };
+        let err = gate_with(&dir, &[], &blank).unwrap_err().to_string();
+        assert!(err.contains("needs a reason"), "{err}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_text_shows_the_progress_counts() {
+        let outcome = GateOutcome {
+            passed: true,
+            progress: Some(progress(3, vec![])),
+            ..GateOutcome::default()
+        };
+        assert!(
+            text(&outcome)
+                .contains("\nprogress: passing 6, known-failing 3, failing 0 of 10 cases\n"),
+            "{}",
+            text(&outcome)
+        );
     }
 }

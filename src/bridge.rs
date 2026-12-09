@@ -158,8 +158,10 @@ fn relative_root(crate_dir: &Path, root: &Path) -> Option<PathBuf> {
     })
 }
 
-/// What `bridge` generated; every later step starts from it.
+/// What `bridge` generated; every later step starts from it. A field it does not know is refused,
+/// so a misspelled setting (`"mesages": true`) cannot leave a comparison looser than it reads.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub schema: String,
     /// The repository root: absolute, or relative to the crate folder (so a crate kept inside
@@ -1166,8 +1168,20 @@ impl Manifest {
     /// caller that opens the file itself.
     pub fn parse(text: &str, crate_dir: &Path) -> Result<Self> {
         let path = crate_dir.join(MANIFEST);
-        let mut manifest: Self =
+        let mut raw: serde_json::Value =
             serde_json::from_str(text).with_context(|| format!("parsing {}", path.display()))?;
+        // Read by `recording::verify` straight from the file.
+        if let Some(fields) = raw.as_object_mut() {
+            fields.remove("legacy_recording");
+        }
+        let mut manifest: Self = serde_json::from_value(raw).map_err(|e| {
+            let hint = if e.to_string().starts_with("unknown field") {
+                ": a misspelled setting, or one from a newer rust-anything (update it)"
+            } else {
+                ""
+            };
+            anyhow::anyhow!("parsing {}: {e}{hint}", path.display())
+        })?;
         // The crate name names files inside the crate (`include/<lib>.h`, and
         // `python/<lib>/__init__.py`): `bridge` refuses a `--name` that would put one of them
         // outside the folder, so a manifest read from a repository is judged by the same rule.

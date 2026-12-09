@@ -185,7 +185,7 @@ fn record(repo: &Path, mut entry: Entry) -> bool {
     appended.is_ok()
 }
 
-fn commit(repo: &Path) -> Option<String> {
+pub(crate) fn commit(repo: &Path) -> Option<String> {
     let out = Command::new("git")
         .arg("-C")
         .arg(repo)

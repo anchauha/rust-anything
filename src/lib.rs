@@ -68,6 +68,7 @@ mod path_params {
     use std::collections::HashMap;
     include!("path_params.rs");
 }
+pub mod known_failures;
 pub mod lang;
 pub mod library;
 pub mod lift;

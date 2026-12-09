@@ -491,6 +491,10 @@ pub(crate) fn module_path(opts: &RecordOptions, manifest: &Manifest, file: &str)
     Ok(path.to_string_lossy().into_owned())
 }
 
+/// Fields an input line may hold besides the ones a recorded case has: what exploration and
+/// `fuzz --generator` pass through, and the module `parse_inputs` adds.
+const INPUT_FIELDS: [&str; 3] = ["snapshot", "ignore", "module"];
+
 /// Cases from lines in the `record --inputs` format (`{"fn": .., "args": [..]}`, `kwargs`, and
 /// `class` lines), each checked against the unit and given its module. `at(n)` names line `n`
 /// (from 1) in errors. `fuzz --generator` reads its command's output with this too.
@@ -529,6 +533,18 @@ pub(crate) fn parse_inputs(
             bail!(
                 "{}: {n} is an integer beyond 64 bits and would be read as a float: write \
                  {{\"$int\": \"{n}\"}} for a Python or Ruby integer, or {n}.0 for the float",
+                at(i + 1)
+            );
+        }
+        if let Some(k) = case.as_object().and_then(|o| {
+            o.keys().find(|k| {
+                !INPUT_FIELDS.contains(&k.as_str())
+                    && !crate::recording::CASE_FIELDS.contains(&k.as_str())
+            })
+        }) {
+            bail!(
+                "{}: unknown field `{k}`: an input line has `fn`, `args` and `kwargs`, or `class`, \
+                 `ctor` and `calls` (a line of a recording is read too)",
                 at(i + 1)
             );
         }
@@ -6399,6 +6415,46 @@ mod unknown_name_tests {
             unknown_function(&m, "whisper"),
             "`whisper` stays in the original, so it is not recorded"
         );
+    }
+
+    #[test]
+    fn an_input_line_with_a_field_nothing_reads_is_refused_with_its_line() {
+        let m = unit(&["scale"], &["Counter"], &[]);
+        let opts = RecordOptions {
+            crate_dir: Path::new("."),
+            count: 0,
+            inputs: None,
+            module: None,
+            resolve_from: None,
+            node_args: &[],
+            sandbox: false,
+        };
+        let at = |n: usize| format!("inputs.jsonl:{n}");
+        let err = format!(
+            "{:#}",
+            parse_inputs(
+                &opts,
+                &m,
+                "{\"fn\":\"scale\",\"args\":[1]}\n{\"fn\":\"scale\",\"args\":[2],\"kwarg\":{}}\n",
+                at
+            )
+            .unwrap_err()
+        );
+        assert!(
+            err.starts_with("inputs.jsonl:2: unknown field `kwarg`"),
+            "{err}"
+        );
+        let err = format!(
+            "{:#}",
+            parse_inputs(
+                &opts,
+                &m,
+                "{\"class\":\"Counter\",\"ctor\":[],\"calls\":[],\"cals\":[]}\n",
+                at
+            )
+            .unwrap_err()
+        );
+        assert!(err.contains("unknown field `cals`"), "{err}");
     }
 
     #[test]

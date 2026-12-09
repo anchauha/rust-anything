@@ -223,6 +223,25 @@
   whose argument shapes and outcome another case already has. Cases from tests, inputs files and
   fuzz finds stay, and so does any case `known-diffs.jsonl` names. `--write` drops them
   and keeps the recording trusted by `diff` and `gate`. JSON schema `rust-anything/minimize@1`.
+- `known-failures.txt` in a crate lists the recorded cases a port does not match yet, one
+  `<function> <case>` per line (the case is the hash `diff --redact` prints). `diff` and `gate` count
+  a listed case that fails as a known failure, so a port can land a function at a time. A listed
+  case that no longer fails fails the gate and names the line to delete, and entries added since
+  the last passing gate fail until `gate --accept-known-failures N`. `diff --write-known-failures`
+  lists every case failing now and `diff --prune-known-failures` deletes the lines that pass; the
+  MCP `diff` and `gate` tools take the same options.
+- `gate` prints and returns `progress`: passing, known-failing and failing cases out of the total.
+  Each gate appends those counts, the time and the commit to `.rust-anything/progress.jsonl` (the
+  last 100 runs), and `gate --history` (MCP `gate` with `history`) prints them without running
+  the gate.
+- `gate` fails when `.rust-anything/tests.json` is gone although the last gate in that folder
+  passed: tests removed since then would not be noticed. `--accept-missing-baseline "<reason>"`
+  lets it pass and writes the reason into the verdict and the audit log.
+- A field nothing reads is refused instead of skipped: a `cases.jsonl` line with a field no
+  recorder writes fails the recording check of `diff` and `gate` and `cases` names its line, a
+  `record --inputs` line with an unknown field is refused with its line, and `rust-anything.json`
+  and `pinned.json` refuse a field they do not know. Every field the recorders write today is
+  accepted, and so is the `legacy_recording` mark.
 
 - C: `exports` and `analyze` find functions inside include guards, `#if 1` and `extern "C"`
   blocks. Functions under any other `#if`/`#ifdef` are listed with a blocker, since the recorded

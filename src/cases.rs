@@ -42,7 +42,17 @@ pub fn read(crate_dir: &Path) -> Result<Vec<Value>> {
     text.lines()
         .enumerate()
         .filter(|(_, l)| !l.trim().is_empty())
-        .map(|(i, line)| crate::harness::parse_recorded(&path, i + 1, line))
+        .map(|(i, line)| {
+            let case = crate::harness::parse_recorded(&path, i + 1, line)?;
+            if let Some(field) = crate::recording::unknown_case_field(&case) {
+                bail!(
+                    "{CASES} line {}: {}",
+                    i + 1,
+                    crate::recording::unknown_field_message(&field)
+                );
+            }
+            Ok(case)
+        })
         .collect()
 }
 
@@ -838,6 +848,24 @@ mod tests {
         assert!(throw_warnings(std::slice::from_ref(&third)).is_empty());
         let over = Summary { threw: 3, ..third };
         assert_eq!(throw_warnings(&[over]).len(), 1);
+    }
+
+    #[test]
+    fn a_line_with_a_field_no_recorder_writes_is_refused_with_its_line() {
+        let dir = std::env::temp_dir().join(format!("ra-cases-unknown-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(CASES),
+            "{\"fn\":\"f\",\"args\":[],\"ok\":1,\"from\":{\"source\":\"tests\"}}\n{\"fn\":\"f\",\"args\":[],\"eror\":\"e\"}\n",
+        )
+        .unwrap();
+        let err = format!("{:#}", read(&dir).unwrap_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            err.starts_with("cases.jsonl line 2: unknown field `eror`"),
+            "{err}"
+        );
     }
 
     #[test]
