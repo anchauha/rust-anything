@@ -2914,6 +2914,7 @@ public class Parser {
             ignore_key_order: false,
             messages: false,
             end_state: None,
+            domain: Default::default(),
         };
         let mut api = crate::codegen::parse_port(
             "pub fn parse_int(s: String) -> Result<i64, String> { Ok(0) }\n\
