@@ -46,6 +46,9 @@ pub struct FuzzOptions<'a> {
     /// `RUST_ANYTHING_CASES` set.
     pub generator: Option<&'a str>,
     pub explore: crate::explore::Bounds,
+    /// A shadow module's mismatch journal (`RUST_ANYTHING_SHADOW_JOURNAL`): its calls in place of
+    /// generated ones, each run twice through the original, and compared only when both runs agree.
+    pub journal: Option<&'a Path>,
 }
 
 #[derive(Debug, Serialize)]
@@ -70,6 +73,28 @@ pub struct FuzzOutcome {
     pub dropped: usize,
     #[serde(skip_serializing_if = "is_zero")]
     pub explored: usize,
+    /// What `--journal` found in the journal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub journal: Option<JournalCounts>,
+}
+
+/// The calls of a shadow's mismatch journal, by what became of them. A call is compared only when
+/// the original gives the same answer twice; it is kept (`--keep`) only when the port then differs.
+#[derive(Debug, Default, Serialize)]
+pub struct JournalCounts {
+    pub path: PathBuf,
+    /// Lines in the journal.
+    pub lines: usize,
+    /// Calls of ported functions the recording did not hold, each once.
+    pub new: usize,
+    /// Lines of a function this unit does not port (any more).
+    pub not_ported: usize,
+    /// Calls the recording already holds, or an earlier line of the journal.
+    pub repeated: usize,
+    /// Calls the original could not be recorded on.
+    pub not_recorded: usize,
+    /// Calls the original answered differently on its two runs: not compared, never kept.
+    pub nondeterministic: usize,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -470,17 +495,206 @@ fn record_and_diff(
     }
     // A port that loops on an input the recording never had must fail the check, not hang it.
     // `RUST_ANYTHING_COMMAND_TIMEOUT` replaces the default, as for every outside program.
+    let d = diff_recorded(diff_opts, cases.len())?;
+    Ok((ran, d))
+}
+
+/// Diffs the `count` inputs `cases.jsonl` holds now against the port.
+fn diff_recorded(diff_opts: &DiffOptions, count: usize) -> Result<harness::DiffOutcome> {
     let limit = crate::process::limit(harness::case_timeout() * 12);
     let exact = harness::diff_exact_within(diff_opts, Some(limit)).with_context(|| {
         format!(
-            "running the port on {} inputs not in the recording (a port that loops on one is \
+            "running the port on {count} inputs not in the recording (a port that loops on one is \
              stopped after {}s)",
-            cases.len(),
             crate::process::seconds_text(limit)
         )
     })?;
-    let d = harness::settle(diff_opts, exact)?;
-    Ok((ran, d))
+    harness::settle(diff_opts, exact)
+}
+
+/// What `fuzz --journal` prints before the mismatches; `None` for a run of generated inputs.
+pub fn journal_lines(f: &FuzzOutcome) -> Option<Vec<String>> {
+    let j = f.journal.as_ref()?;
+    let calls = |n: usize| crate::report::count(n, "call");
+    let mut lines = vec![format!(
+        "{}: {}, {} new to the recording ({} already recorded or repeated, {} of functions not \
+         ported)",
+        j.path.display(),
+        crate::report::count(j.lines, "line"),
+        calls(j.new),
+        j.repeated,
+        j.not_ported,
+    )];
+    if j.nondeterministic > 0 {
+        lines.push(format!(
+            "{} answered differently by the original on two runs: not compared, not kept",
+            calls(j.nondeterministic)
+        ));
+    }
+    if j.not_recorded > 0 {
+        lines.push(format!(
+            "{} the original could not be recorded on",
+            calls(j.not_recorded)
+        ));
+    }
+    if f.cases > 0 {
+        lines.push(format!(
+            "{}/{} reproducible calls match the port",
+            f.passed, f.cases
+        ));
+    }
+    if !f.missing.is_empty() {
+        lines.push(format!("Missing exports: {}", f.missing.join(", ")));
+    }
+    if f.kept > 0 {
+        lines.push(format!(
+            "Kept {} in {}: the next diff and gate check them",
+            crate::report::count(f.kept, "case"),
+            f.recording.display()
+        ));
+    } else if f.failed > 0 {
+        lines.push("Add --keep to append the calls the port gets wrong to the recording".into());
+    }
+    Some(lines)
+}
+
+/// The new calls of a shadow's journal, as `record --inputs` lines, and what became of the rest.
+fn journal_inputs(
+    journal: &Path,
+    text: &str,
+    manifest: &Manifest,
+    seen: &mut HashSet<String>,
+) -> Result<(String, JournalCounts)> {
+    let mut counts = JournalCounts {
+        path: journal.to_path_buf(),
+        ..JournalCounts::default()
+    };
+    let mut inputs = String::new();
+    for (i, line) in crate::lang::without_bom(text)
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| !l.trim().is_empty())
+    {
+        let at = || format!("{}:{}", journal.display(), i + 1);
+        counts.lines += 1;
+        let entry =
+            harness::parse_deep(line).with_context(|| format!("{}: not a JSON line", at()))?;
+        let Some(name) = entry["fn"].as_str().filter(|n| !n.is_empty()) else {
+            bail!("{}: \"fn\" is missing", at());
+        };
+        if !entry["args"].is_array() {
+            bail!("{}: \"args\" must be an array of arguments", at());
+        }
+        if !manifest.exports.iter().any(|f| f.name == name) {
+            counts.not_ported += 1;
+            continue;
+        }
+        let mut input = serde_json::json!({ "fn": name, "args": entry["args"] });
+        if let Some(kwargs) = non_empty_kwargs(&entry) {
+            input["kwargs"] = kwargs.clone();
+        }
+        input[crate::recording::FROM] = serde_json::json!({
+            "source": "shadow",
+            "file": journal.display().to_string(),
+            "line": i + 1,
+        });
+        if !seen.insert(case_id(&input)) {
+            counts.repeated += 1;
+            continue;
+        }
+        inputs.push_str(&serde_json::to_string(&input)?);
+        inputs.push('\n');
+        counts.new += 1;
+    }
+    Ok((inputs, counts))
+}
+
+/// The recorded lines of `first` that `second` recorded the same, how many `first` holds, and how
+/// many of those `second` recorded otherwise.
+fn steady_lines(first: &str, second: &str) -> (String, usize, usize) {
+    let again: HashMap<String, Value> = lines(second).map(|(_, c)| (case_id(&c), c)).collect();
+    let (mut steady, mut recorded, mut changed) = (String::new(), 0, 0);
+    for (line, c) in lines(first) {
+        recorded += 1;
+        if again.get(&case_id(&c)) == Some(&c) {
+            steady.push_str(line);
+            steady.push('\n');
+        } else {
+            changed += 1;
+        }
+    }
+    (steady, recorded, changed)
+}
+
+/// `fuzz --journal`: the calls a shadow journaled, run twice through the original; a call whose
+/// two answers agree is compared with the port, and `--keep` appends the ones that still differ.
+fn from_journal(
+    opts: &FuzzOptions,
+    journal: &Path,
+    crate_dir: &Path,
+    manifest: &Manifest,
+    mut outcome: FuzzOutcome,
+) -> Result<FuzzOutcome> {
+    let text = std::fs::read_to_string(journal)
+        .with_context(|| format!("reading the journal {}", journal.display()))?;
+    let recording = crate_dir.join(CASES);
+    let original = std::fs::read_to_string(&recording).unwrap_or_default();
+    let mut seen: HashSet<String> = lines(&original).map(|(_, c)| case_id(&c)).collect();
+    let (inputs, mut counts) = journal_inputs(journal, &text, manifest, &mut seen)?;
+    let (record_opts, diff_opts) = drivers(
+        crate_dir,
+        opts.cases,
+        opts.resolve_from,
+        opts.node_args,
+        opts.sandbox,
+    );
+    let cases = harness::parse_inputs(&record_opts, manifest, &inputs, |n| {
+        format!("new call {n} of {}", journal.display())
+    })?;
+    outcome.seed = 0;
+    let mut keep = String::new();
+    if !cases.is_empty() {
+        let _restore = Restore::new(&round_files(crate_dir));
+        let _leftovers = Leftovers::of(crate_dir);
+        harness::record_with(&record_opts, manifest, &cases)?;
+        let first = std::fs::read_to_string(&recording).unwrap_or_default();
+        harness::record_with(&record_opts, manifest, &cases)?;
+        let second = std::fs::read_to_string(&recording).unwrap_or_default();
+        let (steady, recorded, changed) = steady_lines(&first, &second);
+        counts.not_recorded = cases.len().saturating_sub(recorded);
+        counts.nondeterministic = changed;
+        if !steady.is_empty() {
+            std::fs::write(&recording, &steady)?;
+            crate::recording::stamp_recording(&recording, &cases)?;
+            let steady = std::fs::read_to_string(&recording)?;
+            let d = diff_recorded(&diff_opts, recorded - changed)?;
+            outcome.cases = d.total;
+            outcome.passed = d.passed;
+            outcome.failed = d.failed;
+            outcome.missing = d.missing;
+            let failing: HashSet<String> = d
+                .mismatches
+                .iter()
+                .map(|m| key(&m["fn"], &m["args"]))
+                .collect();
+            for (line, c) in lines(&steady) {
+                let wanted = match opts.keep {
+                    Some(Keep::All) => true,
+                    Some(Keep::Mismatches) => case_keys(&c).iter().any(|k| failing.contains(k)),
+                    None => false,
+                };
+                if wanted {
+                    keep.push_str(line);
+                    keep.push('\n');
+                    outcome.kept += 1;
+                }
+            }
+            outcome.mismatches = d.mismatches.into_iter().take(SHOWN).collect();
+        }
+    }
+    outcome.journal = Some(counts);
+    append_kept(&recording, original, &keep, harness::unicode_env())?;
+    Ok(outcome)
 }
 
 /// The error for a held-out run that generated inputs and recorded none.
@@ -507,6 +721,14 @@ pub fn fuzz(opts: &FuzzOptions) -> Result<FuzzOutcome> {
     crate::harness::ensure_built(&crate_dir, &manifest)?;
     if opts.cases == 0 {
         bail!("`--cases` must be at least 1");
+    }
+    if opts.journal.is_some()
+        && (opts.generator.is_some() || opts.seed.is_some() || opts.time.is_some())
+    {
+        bail!(
+            "`--journal` replays the calls a shadow journaled: it takes no `--generator`, `--seed` \
+             or `--time`"
+        );
     }
     if opts.sandbox {
         crate::process::sandbox_tool()?;
@@ -537,7 +759,11 @@ pub fn fuzz(opts: &FuzzOptions) -> Result<FuzzOutcome> {
         recording: recording.clone(),
         dropped: 0,
         explored: 0,
+        journal: None,
     };
+    if let Some(journal) = opts.journal {
+        return from_journal(opts, journal, &crate_dir, &manifest, outcome);
+    }
     let mut keep = String::new();
     let mut empty_rounds = 0;
     let mut unrecorded = 0;
@@ -1303,6 +1529,56 @@ fn append_kept(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_calls_the_original_answers_the_same_twice_are_steady() {
+        let first = "{\"fn\":\"f\",\"args\":[1],\"ok\":2}\n{\"fn\":\"g\",\"args\":[1],\"ok\":7}\n\
+                     {\"fn\":\"h\",\"args\":[1],\"ok\":1}\n";
+        let second = "{\"fn\":\"g\",\"args\":[1],\"ok\":9}\n{\"fn\":\"f\",\"args\":[1],\"ok\":2}\n";
+        let (steady, recorded, changed) = steady_lines(first, second);
+        assert_eq!(steady, "{\"fn\":\"f\",\"args\":[1],\"ok\":2}\n");
+        assert_eq!(
+            (recorded, changed),
+            (3, 2),
+            "a call the second run lost is not steady"
+        );
+    }
+
+    #[test]
+    fn a_journal_gives_each_new_call_once_and_refuses_a_bad_line_by_place() {
+        let manifest: Manifest = serde_json::from_value(json!({
+            "schema": "x", "root": "/", "unit": "a.py", "language": "python", "kind": "pyo3",
+            "crate_name": "a-rs",
+            "exports": [{ "name": "f", "file": "a.py", "line": 1, "params": [], "returns": "str", "is_async": false }],
+        }))
+        .unwrap();
+        let mut seen = HashSet::from([case_id(&json!({ "fn": "f", "args": [0] }))]);
+        let text = "{\"fn\":\"f\",\"args\":[1],\"expected\":{\"ok\":1}}\n\n\
+                    {\"fn\":\"f\",\"args\":[1]}\n{\"fn\":\"f\",\"args\":[0]}\n\
+                    {\"fn\":\"f\",\"args\":[2],\"kwargs\":{\"k\":1}}\n{\"fn\":\"gone\",\"args\":[]}\n";
+        let (inputs, counts) =
+            journal_inputs(Path::new("j.jsonl"), text, &manifest, &mut seen).unwrap();
+        assert_eq!(
+            inputs,
+            "{\"fn\":\"f\",\"args\":[1],\"from\":{\"source\":\"shadow\",\"file\":\"j.jsonl\",\"line\":1}}\n\
+             {\"fn\":\"f\",\"args\":[2],\"kwargs\":{\"k\":1},\"from\":{\"source\":\"shadow\",\"file\":\"j.jsonl\",\"line\":5}}\n"
+        );
+        assert_eq!(
+            (counts.lines, counts.new, counts.repeated, counts.not_ported),
+            (5, 2, 2, 1)
+        );
+        let bad = journal_inputs(
+            Path::new("j.jsonl"),
+            "{\"fn\":\"f\",\"args\":[1]}\n{\"fn\":\"f\",\"args\":1}\n",
+            &manifest,
+            &mut HashSet::new(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            bad.to_string(),
+            "j.jsonl:2: \"args\" must be an array of arguments"
+        );
+    }
 
     #[test]
     fn mismatches_find_their_cases_across_driver_shapes() {

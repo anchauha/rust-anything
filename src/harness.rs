@@ -1905,6 +1905,7 @@ pub fn bench_with(opts: &BenchOptions, counts: bool) -> Result<Vec<BenchRow>> {
     }
     let crate_dir = std::path::absolute(opts.crate_dir)?;
     let _lock = crate::fuzz::RecordingLock::take_recovered(&crate_dir)?;
+    let stamp = crate::state::Stamp::new(&crate_dir, "bench");
     let manifest = Manifest::load(&crate_dir);
     if let Ok(manifest) = &manifest {
         check_node_flags(None, opts.resolve_from, opts.node_args, manifest)?;
@@ -1941,6 +1942,7 @@ pub fn bench_with(opts: &BenchOptions, counts: bool) -> Result<Vec<BenchRow>> {
     for row in &mut rows {
         row.failing = failing(&row.name, &outcome, &counts);
     }
+    crate::gate_settings::save_bench(&crate_dir, stamp, &rows);
     Ok(rows)
 }
 

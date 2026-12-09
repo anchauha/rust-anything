@@ -1188,13 +1188,18 @@ fn tool_schemas() -> Value {
                 "generator": { "type": "string", "description": "Command that prints each round's inputs in record's --inputs format ({\"fn\": .., \"args\": [..]}, kwargs and class lines), in place of the built-in generator; it runs with RUST_ANYTHING_SEED and RUST_ANYTHING_CASES set, so a seed replays it. A non-zero exit or a bad line fails the run." },
                 "explore_states": { "type": "integer", "description": "TS/JS and Python classes: in every round, explore up to this many distinct states of each class as record does, with argument values drawn from the round's seed (default 100; 0 explores nothing). Every transition is run followed by the calls that tell the state it reaches from every other state. The result's `explored` counts the fresh cases that came from it." },
                 "explore_depth": { "type": "integer", "description": "The longest call sequence state exploration follows (default 8)." },
+                "journal": { "type": "string", "description": "A shadow module's mismatch journal (the file RUST_ANYTHING_SHADOW_JOURNAL named): replay its calls in place of generated inputs (no generator, seed or time with it). Each call runs twice through the original and is compared only when both answers agree; `keep` appends the ones the port still gets wrong. The result's `journal` counts the lines, the new calls, and those not compared because the original answered differently twice." },
                 "node_args": { "type": "array", "items": { "type": "string" }, "description": "Extra arguments for node, e.g. [\"--import=tsx\"]." },
             }, "required": ["crate"] },
         },
         {
             "name": "shadow",
-            "description": "Generate a drop-in shadow (a TS or Python module, Go package, Ruby file, Java classes or C file) that runs the original and the Rust port side by side and reports mismatches. TS, Python, Go and Ruby read RUST_ANYTHING_MODE=old|shadow|new at runtime; Java and Kotlin read the JVM property -Drust-anything.mode=old|shadow|new; a C shadow has no switch and always returns the original's result. RUST_ANYTHING_UNIT_<NAME>=original sends one unit to the original, in every shadow but C.",
-            "inputSchema": { "type": "object", "properties": { "crate": crate_dir, "out": { "type": "string", "description": "Where to write the module. The default depends on the language: `<crate>/shadow/<name>.shadow.ts` (TypeScript), `<crate>/shadow/<name>_shadow.py` (Python), `<crate>/shadow/<name>_shadow.c` (C), `<crate>/go/shadow/<pkg>.go` (Go), `<crate>/ruby/<lib>_shadow.rb` (Ruby), and a folder, `<crate>/java/`, for Java and Kotlin. PHP, C#, PowerShell and Swift have no shadow module yet and stop with an error." } }, "required": ["crate"] },
+            "description": "Generate a drop-in shadow (a TS or Python module, Go package, Ruby file, Java classes or C file) that runs the original and the Rust port side by side and reports mismatches. TS, Python, Go and Ruby read RUST_ANYTHING_MODE=old|shadow|new at runtime; Java and Kotlin read the JVM property -Drust-anything.mode=old|shadow|new; a C shadow has no switch and always returns the original's result. RUST_ANYTHING_UNIT_<NAME>=original sends one unit to the original, in every shadow but C. TS/JS and Python shadows append each mismatching call to the file RUST_ANYTHING_SHADOW_JOURNAL names, which fuzz's `journal` turns into cases.",
+            "inputSchema": { "type": "object", "properties": { "crate": crate_dir, "out": { "type": "string", "description": "Where to write the module. The default depends on the language: `<crate>/shadow/<name>.shadow.ts` (TypeScript), `<crate>/shadow/<name>_shadow.py` (Python), `<crate>/shadow/<name>_shadow.c` (C), `<crate>/go/shadow/<pkg>.go` (Go), `<crate>/ruby/<lib>_shadow.rb` (Ruby), and a folder, `<crate>/java/`, for Java and Kotlin. PHP, C#, PowerShell and Swift have no shadow module yet and stop with an error." },
+                "sample": { "type": "number", "description": "TS/JS and Python: compare this share of calls (above 0, at most 1); the rest run the original alone. Every call when omitted." },
+                "until": { "type": "string", "description": "TS/JS and Python: compare until the end of this UTC day (YYYY-MM-DD); after it the original runs alone." },
+                "side_effects": { "type": "array", "items": { "type": "string" }, "description": "TS/JS and Python: exports or classes with side effects (writes, sends, charges). The original runs alone for them and the port is never called." }
+            }, "required": ["crate"] },
         },
         {
             "name": "map",
@@ -2094,11 +2099,20 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                     states: opt_usize(args, "explore_states")?.unwrap_or(100),
                     depth: opt_usize(args, "explore_depth")?.unwrap_or(8),
                 },
+                journal: opt_path("journal")?.as_deref(),
             })?)?
         }
         "shadow" => {
             let out = opt_path("out")?;
-            serde_json::to_value(shadow::shadow(&path("crate")?, out.as_deref())?)?
+            serde_json::to_value(shadow::shadow_with(
+                &path("crate")?,
+                out.as_deref(),
+                &shadow::Mirror {
+                    sample: opt_f64(args, "sample")?,
+                    until: opt_string(args, "until")?,
+                    side_effects: strings("side_effects")?,
+                },
+            )?)?
         }
         "map" => {
             let crates: Vec<std::path::PathBuf> =

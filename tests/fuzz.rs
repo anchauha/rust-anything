@@ -1409,3 +1409,110 @@ fn a_generator_that_prints_nothing_fails_with_the_command_and_seed() {
 
     std::fs::remove_dir_all(&repo).unwrap();
 }
+
+#[test]
+fn a_shadow_journal_becomes_cases_only_where_the_original_repeats_itself_and_the_port_differs() {
+    if !common::have("python3") {
+        return;
+    }
+    let (repo, dir) = bridged_py(
+        "pyjournal",
+        "pyjournal_calc.py",
+        "pyjournal-calc-rs",
+        "import random\n\n\ndef tag(text: str) -> str:\n    return text + \"!\"\n\n\n\
+         def roll(n: int) -> int:\n    return n + random.randint(1, 1000000)\n",
+        "pub fn tag(text: String) -> Result<String, String> {\n    \
+         if text.contains('#') {\n        Ok(text)\n    } else {\n        \
+         Ok(format!(\"{text}!\"))\n    }\n}\n\n\
+         pub fn roll(n: i64) -> Result<i64, String> {\n    Ok(n)\n}\n",
+    );
+    harness::build(&dir).unwrap();
+    let shadow = rust_anything::shadow::shadow(&dir, None).unwrap();
+    let journal = repo.join("mismatches.jsonl");
+    let out = Command::new(common::python().unwrap())
+        .args([
+            "-c",
+            "import sys\nsys.path.insert(0, sys.argv[1])\nimport pyjournal_calc_shadow as s\n\
+             s.on_mismatch(lambda m: None)\n\
+             print(s.tag('a#'), s.tag('a#'), s.tag('plain'), s.roll(5) > 5)\n",
+        ])
+        .arg(shadow.path.parent().unwrap())
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .env_remove("RUST_ANYTHING_MODE")
+        .env(rust_anything::shadow::JOURNAL_ENV, &journal)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "a#! a#! plain! True"
+    );
+    let mut text = std::fs::read_to_string(&journal).unwrap();
+    assert_eq!(text.lines().count(), 3, "{text}");
+    text.push_str("{\"fn\": \"gone\", \"args\": [1]}\n");
+    std::fs::write(&journal, text).unwrap();
+
+    let before = std::fs::read_to_string(dir.join(harness::CASES)).unwrap_or_default();
+    let fuzz = |extra: &[&str]| {
+        let out = common::cli()
+            .args(["fuzz", "--json", "--journal"])
+            .arg(&journal)
+            .args(extra)
+            .arg(&dir)
+            .output()
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)));
+        (out.status.code(), report)
+    };
+    let (code, found) = fuzz(&[]);
+    assert_eq!(code, Some(1), "{found}");
+    assert_eq!(found["journal"]["lines"], 4, "{found}");
+    assert_eq!(found["journal"]["new"], 2, "{found}");
+    assert_eq!(found["journal"]["repeated"], 1, "{found}");
+    assert_eq!(found["journal"]["not_ported"], 1, "{found}");
+    assert_eq!(found["journal"]["nondeterministic"], 1, "{found}");
+    assert_eq!(
+        (found["cases"].as_u64(), found["failed"].as_u64()),
+        (Some(1), Some(1)),
+        "{found}"
+    );
+    assert_eq!(found["kept"], 0);
+    assert_eq!(
+        std::fs::read_to_string(dir.join(harness::CASES)).unwrap_or_default(),
+        before,
+        "without --keep the recording stays as it was"
+    );
+
+    let (_, kept) = fuzz(&["--keep"]);
+    assert_eq!(kept["kept"], 1, "{kept}");
+    let after = std::fs::read_to_string(dir.join(harness::CASES)).unwrap();
+    let appended: Vec<serde_json::Value> = after[before.len()..]
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(appended.len(), 1, "{after}");
+    assert_eq!(appended[0]["fn"], "tag");
+    assert_eq!(appended[0]["args"], serde_json::json!(["a#"]));
+    assert_eq!(appended[0]["ok"], "a#!");
+    assert_eq!(appended[0]["from"]["source"], "shadow", "{after}");
+    assert_eq!(
+        appended[0]["from"]["file"],
+        journal.display().to_string(),
+        "{after}"
+    );
+
+    let (code, again) = fuzz(&["--keep"]);
+    assert_eq!(code, Some(0), "{again}");
+    assert_eq!(
+        again["journal"]["repeated"], 2,
+        "a kept call is not kept twice: {again}"
+    );
+    assert_eq!(again["journal"]["nondeterministic"], 1, "{again}");
+    assert_eq!(again["kept"], 0, "{again}");
+    std::fs::remove_dir_all(&repo).unwrap();
+}

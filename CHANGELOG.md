@@ -243,6 +243,28 @@
   and `pinned.json` refuse a field they do not know. Every field the recorders write today is
   accepted, and so is the `legacy_recording` mark.
 
+- `shadow --sample SHARE --until YYYY-MM-DD --side-effects NAME,...` (TS/JS and Python): compare a
+  share of calls, stop comparing after a day, and never call the port for exports with side
+  effects. With `RUST_ANYTHING_SHADOW_JOURNAL=<file>` set, the shadow appends each mismatching call
+  to that file in `record --inputs` format.
+- `fuzz --journal <file>` replays the calls a shadow journaled. Each runs twice through the
+  original and is compared only when both answers agree; `--keep` appends the ones the port still
+  gets wrong to `cases.jsonl`, so mismatches seen in production or staging become recorded cases.
+- Python: an export that calls `warnings.warn` or the `logging` module's functions
+  (`logging.warning(...)` and the other levels) stays in Python, as one that prints to standard
+  error does; TS/JS does the same for `process.emitWarning`. Before, the port dropped the warning or
+  log line and every case still matched.
+- `gate` checks performance budgets from `gate-settings.json` in the crate
+  (`{"budgets": {"slugify": {"max_times_original": 1.5, "max_ms": 0.05}, "*": {...}}}`) against the
+  last `bench` of the same port version, which `bench` now saves in
+  `.rust-anything/last-bench.json`. Gate never runs `bench` itself: without a current run it says
+  the budgets were not checked. A misspelled field or a budget for a function the unit does not
+  port fails the check.
+- `gate` lists hand-written copies of standard-library routines the original calls (file
+  extension and basename splitting, path joining, whitespace trimming, case-insensitive compare,
+  URL encoding, integer parsing with a radix) as notes with the port's file:line, the original's
+  call and the inputs where such copies usually differ. `"block_stdlib_copies": true` in
+  `gate-settings.json` makes them fail the `stdlib copies` check.
 - C: `exports` and `analyze` find functions inside include guards, `#if 1` and `extern "C"`
   blocks. Functions under any other `#if`/`#ifdef` are listed with a blocker, since the recorded
   library may not compile them, and a `main` there (such as an `#ifdef TEST_MAIN` self-test) no

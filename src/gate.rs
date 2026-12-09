@@ -2075,6 +2075,11 @@ fn static_checks(
     error_paths.retain(|c| c.name != "panics");
     checks.extend(error_paths);
     checks.push(panics_check(crate_dir, manifest));
+    checks.extend(crate::gate_settings::budgets_check(crate_dir, manifest));
+    let (ports, originals) = (port_files(crate_dir), source_files(manifest));
+    checks.extend(crate::stdlib_copies::check(
+        crate_dir, manifest, &ports, &originals, notes,
+    ));
     if tests_baseline(crate_dir).is_none() {
         if last_gate_passed_here(crate_dir) {
             checks.extend(missing_baseline_check(crate_dir, opts, notes));
