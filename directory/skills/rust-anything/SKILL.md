@@ -164,7 +164,13 @@ unit and the next agent keep it.
   language (the language file says how names resolve and what `diff` compares). A unit recorded
   with `record --messages` is held to the original's message as well as its type. Inside
   `port.rs`, a small error enum is clearer; turn it into that string only in the exported
-  function.
+  function. Never replace an error on its way out (a retry helper, a catch-all variant) unless
+  the original does.
+- **No silent defaults.** For each type, port its conversions (to integer, float, string),
+  truthiness, equality and ordering, and iteration from the original's definition, or make the
+  call fail with the original's error. No trait default body, `#[derive(PartialEq)]` or
+  `unwrap_or_default()` that returns a plausible value where the original does something else: a
+  conversion that quietly returns 0 passes every case until one happens to reach it.
 - Ordered maps and object keys: `indexmap` where order reaches output.
 - Regex lookaround or backreferences: `fancy-regex`, not `regex`. Either way, `\w`, `\b`, `\d`
   and case-insensitive matching treat non-ASCII text differently from the source language's
@@ -262,6 +268,19 @@ port that is slower on its own, or port a bigger unit (batch or include the call
 crossing is the cost. Do not ship a port that makes callers slower without
 saying so.
 
+## 3b. Find new cases: a separate lane
+
+Fixing and finding are two lanes. While fixing, work only on the mismatches `diff` lists; do not
+stop to hunt for new inputs. Finding is its own step, after `diff` passes or by another agent:
+
+```sh
+rust-anything fuzz <crate> --time 600 --keep   # inputs where the port differs go into cases.jsonl
+```
+
+Also `record --from-tests -- <test command>`, real inputs with `record --inputs`, and the
+mismatches `shadow` reports. Every new mismatch goes back to the fixing lane. Keep an input you
+add by hand only when the original answers it the same way twice and the port differs.
+
 ## 4. Ship it safely
 
 ```sh
@@ -308,6 +327,19 @@ write a `[[size]]` decision, add lines to `known-diffs.jsonl`, delete `recorded-
 `go --min-cases` to get a pass. Each loosening is printed on the first line of the verdict; quote
 it in your report. A pass whose `comparison` line lists a tolerance, accepted differences or
 dropped inputs is a weaker pass: say so.
+
+**Review before done.** Before calling a set of cases done, get a review from a different
+model, or at least a fresh agent that has not seen your reasoning. Give it the original unit,
+`port.rs`, `rules` and the `gate` output, and ask what the port does differently from the
+original that no case checks: silent defaults, replaced errors, hand-written versions of routines
+the original took from its standard library, inputs no case covers. Turn each finding into a case
+(`record --inputs`) or a fix, never into a comment.
+
+**Several agents on one port.** Each agent claims its work before editing: the unit, the cases it
+means to close and the paths it will change, with the time (in `rust/MAP.md` for a whole app, see
+[whole-app.md](whole-app.md)). Read the other claims first and pick work whose paths do not
+overlap. A claim informs, it never locks: renew it at each checkpoint, and treat one not renewed
+for two hours as lapsed.
 
 Then report to the user, and **wait for their go-ahead before the next unit**:
 

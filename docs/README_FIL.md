@@ -137,6 +137,17 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **Mga agent.** Idinadagdag ng `rust-anything setup` ang Rust Anything sa Claude Code, Codex, Cursor, Gemini CLI at OpenCode. Puwede ring patakbuhin ng ibang MCP client ang `rust-anything mcp`. Maaari ring i-install nang hiwalay ang skill gamit ang `npx skills add erkamyaman/rust-anything` (tingnan ang [installation guide](install.md)).
 
+## Paano ito ginawa ng Shopify
+
+Isinulat muli ng Shopify ang Storefront Renderer nito mula Ruby papuntang Rust sa loob ng mga 90 araw, sakto para sa Black Friday. Mga agent ang sumulat ng Rust, at ang mga naka-save na halimbawa ng behavior ng Ruby (tinatawag nilang specs) ang humatol sa bawat pagbabago: [90 days to Black Friday](https://shopify.engineering/rust) (Logan Martel, Disyembre 2026). Ayon sa mga numero ng artikulo:
+
+- 20 specs ang pumasa sa unang araw, at higit sa 34,000 sa dulo;
+- halos 20,000 PR ang na-merge bago ang Black Friday;
+- kalahati ng CPU at kalahati ng median response time ng Ruby, at bumaba nang 48% ang median server response time;
+- mga 350 bilyong request sa limang araw ng Black Friday at Cyber Monday, nang walang kahit isang incident.
+
+Hindi ginamit ng Shopify ang Rust Anything. Pareho ang approach, naka-package para sa app mo: ang recorded cases ang specs, hinahatulan ng `diff`, `gate` at `app replay` ang bawat pagbabago nang lokal, hinahanap ng `fuzz --keep`, `shadow` at `app shadow --keep` ang cases na walang sumulat, at inililipat ng front door ang isang unit sa bawat pagkakataon, may kill switch. Ang itinuturo ng kanilang write-up at kung aling command ang gumagawa ng bawat bahagi: [porting guide](porting-guide.md) at [rollout](rollout.md).
+
 ## Mga Wika
 
 | Wika | Status | Sinubukan sa |

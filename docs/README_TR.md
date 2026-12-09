@@ -158,6 +158,17 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **Ajanlar.** `rust-anything setup` onu Claude Code, Codex, Cursor, Gemini CLI ve OpenCode'a ekler. Diğer MCP istemcileri `rust-anything mcp` çalıştırabilir; skill ayrıca `npx skills add erkamyaman/rust-anything` ile tek başına da kurulur (bkz. [kurulum](install.md)).
 
+## Shopify bunu nasıl yaptı
+
+Shopify, Storefront Renderer'ını yaklaşık 90 günde, Black Friday'e yetişecek şekilde Ruby'den Rust'a yeniden yazdı. Rust'ı ajanlar yazdı, Ruby davranışının kaydedilmiş örnekleri (onlar bunlara spec diyor) her değişikliği değerlendirdi: [90 days to Black Friday](https://shopify.engineering/rust) (Logan Martel, Aralık 2026). Makaledeki rakamlarla:
+
+- ilk gün 20 spec geçti, sonunda 34,000'den fazlası;
+- Black Friday'e kadar 20,000'e yakın PR merge edildi;
+- Ruby'nin yarısı kadar CPU ve yarısı kadar medyan yanıt süresi; medyan sunucu yanıt süresi %48 düştü;
+- Black Friday ve Cyber Monday'in beş gününde yaklaşık 350 milyar istek, tek bir incident yaşanmadan.
+
+Shopify, Rust Anything kullanmadı. Yaklaşım aynı, sizin uygulamanız için paketlenmiş hali: kaydedilen case'ler spec'lerdir, `diff`, `gate` ve `app replay` her değişikliği yerelde değerlendirir, `fuzz --keep`, `shadow` ve `app shadow --keep` kimsenin yazmadığı case'leri bulur, front door da bir kill switch ile her seferinde bir birimi taşır. Yazılarının öğrettikleri ve her parçayı hangi komutun yaptığı: [porting rehberi](porting-guide.md) ve [rollout](rollout.md).
+
 ## Diller
 
 | Dil | Durum | Nerede denendi |

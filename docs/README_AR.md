@@ -159,6 +159,17 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **الوكلاء.** يضيفه `rust-anything setup` إلى Claude Code وCodex وCursor وGemini CLI وOpenCode. ويمكن لأي عميل MCP آخر تشغيل `rust-anything mcp`، وتُثبَّت المهارة أيضًا وحدها عبر `npx skills add erkamyaman/rust-anything` (انظر [التثبيت](install.md)).
 
+## كيف فعلتها Shopify
+
+أعادت Shopify كتابة Storefront Renderer الخاص بها من Ruby إلى Rust في نحو 90 يومًا، في الوقت المناسب لـ Black Friday. كتب الوكلاء كود Rust، وحكمت أمثلة محفوظة لسلوك Ruby (يسمّونها spec) على كل تغيير: [90 days to Black Friday](https://shopify.engineering/rust) (Logan Martel، ديسمبر 2026). بأرقام المقال:
+
+- نجح 20 spec في اليوم الأول، وأكثر من 34,000 في النهاية؛
+- دُمج ما يقارب 20,000 PR حتى Black Friday؛
+- نصف استهلاك CPU ونصف زمن الاستجابة الوسيط مقارنةً بـ Ruby، وانخفض زمن استجابة الخادم الوسيط بنسبة 48%؛
+- نحو 350 مليار طلب خلال أيام Black Friday وCyber Monday الخمسة، دون incident واحد.
+
+لم تستخدم Shopify أداة Rust Anything. إنه النهج نفسه، مُعدًّا لتطبيقك: الـ case المسجلة هي الـ spec، و`diff` و`gate` و`app replay` تحكم على كل تغيير محليًا، و`fuzz --keep` و`shadow` و`app shadow --keep` تجد الـ case التي لم يكتبها أحد، والـ front door ينقل وحدة واحدة في كل مرة مع kill switch. ما يعلّمه مقالهم، وأي أمر يقوم بكل جزء: [دليل الـ porting](porting-guide.md) و[rollout](rollout.md).
+
 ## اللغات
 
 | اللغة | الحالة | فُحص على |

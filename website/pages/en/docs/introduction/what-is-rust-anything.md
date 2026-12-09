@@ -48,4 +48,5 @@ Passing means the Rust matches every case that was recorded, nothing more. Read 
 - [Quick start](/docs/introduction/quick-start): install it and ask your agent for a first port.
 - [The loop](/docs/concepts/the-loop): every step for one unit.
 - [Port a whole app](/docs/whole-apps/overview): from the first recording to a pure Rust binary.
+- [Porting guide](/docs/guides/porting): what Shopify's Ruby to Rust rewrite teaches about a port, and where Rust Anything fits.
 - [Real-world ports](/docs/real-world/overview): json-server, Fuse.js, vercel/ms and more, with the slow results next to the fast ones.

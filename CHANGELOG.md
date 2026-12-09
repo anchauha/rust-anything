@@ -191,6 +191,22 @@
 - Python: an unannotated parameter with a signed number default (`n=-1`, `scale=-0.5`, `step=+2`)
   is typed `int` or `number` instead of `unknown`. Plain integer defaults (`flags=0xFF`, big ints)
   stay `int`; imaginary and out-of-range float defaults stay `unknown` (#1965 by @m3lonxd).
+- Docs: a porting guide (`docs/porting-guide.md`, and a new Guides section on the website) with
+  what Shopify's Ruby to Rust rewrite teaches about a port: exact output and Hyrum's law, errors
+  that keep their cause, finding new cases as a lane of its own, behavior beyond output
+  (concurrency limits, admission control, memory, retries and timeouts), patterns that make the
+  wrong port hard to write (no silent defaults, typed stages, declared inputs, batched IO), and
+  when to port a whole path. The README and every translation have a short "How Shopify did it"
+  section.
+- Docs: a rollout page (`docs/rollout.md`): the router as a strangler fig, every move undoable,
+  sessions pinned to one side, the kill switch exercised before anything moves, a failover
+  rehearsal, mirroring before moving traffic, and a table of the ways a defect ships with the
+  check that stops each.
+- Skill: fixing failing cases and finding new ones are separate steps; a different model or a
+  fresh agent reviews the port before a set of cases is called done; a port defines conversions,
+  truthiness, equality and iteration for each type or fails with the original's error, never a
+  silent default; and claims in `rust/MAP.md` name their cases and paths, inform without locking,
+  and lapse after two hours unless renewed.
 - C: `exports` and `analyze` find functions inside include guards, `#if 1` and `extern "C"`
   blocks. Functions under any other `#if`/`#ifdef` are listed with a blocker, since the recorded
   library may not compile them, and a `main` there (such as an `#ifdef TEST_MAIN` self-test) no

@@ -32,6 +32,8 @@ Install Rust Anything (npm i -g rust-anything, or cargo install rust-anything) a
 - [Languages](https://rustanything.ai/docs/languages/overview)
 - [CLI reference](https://rustanything.ai/docs/reference/cli)
 - [Port a whole app](https://rustanything.ai/docs/whole-apps/overview)
+- [Porting guide](https://rustanything.ai/docs/guides/porting)
+- [Rollout](https://rustanything.ai/docs/guides/rollout)
 
 ## Measured results
 

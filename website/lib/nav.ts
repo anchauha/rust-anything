@@ -75,6 +75,14 @@ export const docsNav: NavGroup[] = [
     ],
   },
   {
+    key: 'guides',
+    title: 'Guides',
+    items: [
+      { title: 'Porting guide', path: '/docs/guides/porting' },
+      { title: 'Rollout', path: '/docs/guides/rollout' },
+    ],
+  },
+  {
     key: 'reference',
     title: 'Reference',
     items: [

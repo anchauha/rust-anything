@@ -158,6 +158,17 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **代理。** `rust-anything setup` 會把它加到 Claude Code、Codex、Cursor、Gemini CLI 和 OpenCode 中。其他 MCP 用戶端可以執行 `rust-anything mcp`，這個 skill 也可以用 `npx skills add erkamyaman/rust-anything` 單獨安裝（見[安裝](install.md)）。
 
+## Shopify 是怎麼做的
+
+Shopify 用大約 90 天把 Storefront Renderer 從 Ruby 重寫成 Rust，趕上了 Black Friday。Rust 由代理撰寫，保存下來的 Ruby 行為範例（他們稱為 spec）評判每一次變更：[90 days to Black Friday](https://shopify.engineering/rust)（Logan Martel，2026 年 12 月）。文章中的數字：
+
+- 第一天通過 20 個 spec，最後超過 34,000 個；
+- 到 Black Friday 合併了將近 20,000 個 PR；
+- CPU 只用 Ruby 的一半，回應時間中位數也只有一半，伺服器回應時間中位數下降 48%；
+- Black Friday 和 Cyber Monday 的五天內處理了約 3,500 億個請求，沒有發生任何一次 incident。
+
+Shopify 沒有使用 Rust Anything。這是同一種做法，為你的應用程式打包好了：錄製的 case 就是 spec，`diff`、`gate` 和 `app replay` 在本機評判每一次變更，`fuzz --keep`、`shadow` 和 `app shadow --keep` 找出沒人寫過的 case，front door 帶著 kill switch 一次遷移一個單元。他們的文章教了什麼，以及每個部分由哪個指令完成：[移植指南](porting-guide.md)和 [rollout](rollout.md)。
+
 ## 語言
 
 | 語言 | 狀態 | 檢查對象 |
