@@ -215,7 +215,7 @@ fn a_target_records_diffs_and_gates() {
     })
     .unwrap();
     assert!(recorded.cases > 50, "{recorded:?}");
-    let cases = std::fs::read_to_string(dir.join("cases.jsonl")).unwrap();
+    let cases = common::without_sources(&std::fs::read_to_string(dir.join("cases.jsonl")).unwrap());
     for line in [
         r#"{"fn":"addCounts","args":[2,3],"ok":5}"#,
         r#"{"fn":"visibleLength","args":["👍🏽"],"ok":1}"#,
@@ -336,7 +336,7 @@ fn an_array_of_optionals_records_its_left_out_items_as_nil() {
     })
     .unwrap();
     assert!(recorded.dropped.is_empty(), "{recorded:?}");
-    let cases = std::fs::read_to_string(dir.join("cases.jsonl")).unwrap();
+    let cases = common::without_sources(&std::fs::read_to_string(dir.join("cases.jsonl")).unwrap());
     let line = r#"{"fn":"filled","args":[[1,{"$undefined":true},3]],"ok":2}"#;
     assert!(cases.lines().any(|l| l == line), "{line}\n{cases}");
 }

@@ -372,7 +372,7 @@ pub(crate) fn norm(v: &Value) -> Value {
     }
 }
 
-fn key(name: &Value, args: &Value) -> String {
+pub(crate) fn key(name: &Value, args: &Value) -> String {
     serde_json::to_string(&(norm(name), norm(args))).unwrap_or_default()
 }
 
@@ -383,7 +383,7 @@ fn non_empty_kwargs(c: &Value) -> Option<&Value> {
 
 /// Structural identity used to deduplicate cases in `seen`, keeping positional `args` and
 /// `kwargs` separate so calls with different argument styles stay distinct.
-fn case_id(c: &Value) -> String {
+pub(crate) fn case_id(c: &Value) -> String {
     if let Some(class) = c.get("class") {
         return serde_json::to_string(&("class", norm(class), norm(&c["ctor"]), norm(&c["calls"])))
             .unwrap_or_default();
@@ -400,7 +400,7 @@ fn case_id(c: &Value) -> String {
 /// The key a case is reported under by the language drivers' mismatches: the function and its
 /// arguments (with non-empty keyword arguments appended, as Python and Ruby show them), or the
 /// class with its constructor arguments and calls.
-fn case_keys(c: &Value) -> Vec<String> {
+pub(crate) fn case_keys(c: &Value) -> Vec<String> {
     if let Some(class) = c.get("class") {
         return vec![key(
             class,
@@ -613,7 +613,12 @@ pub fn fuzz(opts: &FuzzOptions) -> Result<FuzzOutcome> {
                         None => false,
                     };
                     if wanted {
-                        keep.push_str(line);
+                        let from = serde_json::json!({
+                            "source": "fuzz",
+                            "seed": round_seed,
+                            "round": outcome.rounds,
+                        });
+                        keep.push_str(&crate::recording::with_from(line, &from));
                         keep.push('\n');
                         outcome.kept += 1;
                     }

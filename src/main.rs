@@ -281,6 +281,9 @@ enum Cmd {
         /// values or arguments; safe to paste into an issue or hand to another agent.
         #[arg(long)]
         redact: bool,
+        /// List every mismatch, not only the first 20 (the groups always count them all).
+        #[arg(long)]
+        all: bool,
         /// Print the machine-readable report as JSON.
         #[arg(long)]
         json: bool,
@@ -668,11 +671,20 @@ enum Cmd {
     /// What a recording holds, per function: cases, the share that threw, the kinds of value
     /// each parameter took (string, number, bool, null, array, object, or a marker such as
     /// `$utf16`, `$bigint`, `$date`) and the kinds of result; a class's methods get their own
-    /// `Class.method` entries. Read-only.
+    /// `Class.method` entries, and where the cases came from (generated, inputs, tests, fuzz).
+    /// Read-only, except `--minimize --write`.
     Cases {
         /// Crate folder made by `bridge`.
         #[arg(default_value = ".", value_parser = absolute)]
         crate_dir: PathBuf,
+        /// List the cases that add nothing new: exact duplicates, and generated cases whose
+        /// argument shapes and outcome another case already has. Cases from tests, inputs files and
+        /// fuzz finds stay. Writes nothing without `--write`.
+        #[arg(long)]
+        minimize: bool,
+        /// With `--minimize`: drop those cases from cases.jsonl.
+        #[arg(long, requires = "minimize")]
+        write: bool,
         /// Print the machine-readable report as JSON.
         #[arg(long)]
         json: bool,
@@ -1205,6 +1217,9 @@ fn group_lines(groups: &[rust_anything::mismatch::Group], cases: usize) -> Vec<S
     )];
     for g in groups {
         lines.push(format!("  {:>4}  {}  {}", g.cases, g.id, g.label()));
+        if !g.example.is_null() && g.example != serde_json::json!({}) {
+            lines.push(format!("              {}", g.example_line()));
+        }
     }
     lines
 }
@@ -1908,6 +1923,7 @@ fn run() -> Result<ExitCode> {
             float_tolerance,
             allow_large_tolerance,
             redact,
+            all,
             json,
             node_args,
         } => {
@@ -1930,7 +1946,11 @@ fn run() -> Result<ExitCode> {
                     if device.is_some() || jni_libs.is_some() {
                         anyhow::bail!("`--device` and `--jni-libs` need `--profile android`");
                     }
-                    harness::diff(&opts)?
+                    if all {
+                        harness::diff_every(&opts)?
+                    } else {
+                        harness::diff(&opts)?
+                    }
                 }
                 Profile::Android => {
                     harness::diff_android(&opts, device.as_deref(), jni_libs.as_deref())?
@@ -2050,6 +2070,12 @@ fn run() -> Result<ExitCode> {
                         serde_json::from_value::<rust_anything::mismatch::At>(m["at"].clone())
                     {
                         say!("  {}", at.describe());
+                    }
+                    if let Some(from) = m.get(rust_anything::recording::FROM) {
+                        say!(
+                            "  from {}",
+                            rust_anything::recording::source_label(Some(from), true)
+                        );
                     }
                 }
             }
@@ -2681,7 +2707,22 @@ fn run() -> Result<ExitCode> {
                 say_raw!("{}", rust_anything::audit::text(&log));
             }
         }
-        Cmd::Cases { crate_dir, json } => {
+        Cmd::Cases {
+            crate_dir,
+            minimize: true,
+            write,
+            json,
+        } => {
+            let report = rust_anything::cases::minimize(&crate_dir, write)?;
+            if json {
+                say!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                say_raw!("{}", rust_anything::cases::minimize_text(&report));
+            }
+        }
+        Cmd::Cases {
+            crate_dir, json, ..
+        } => {
             let stats = rust_anything::cases::read(&crate_dir)?;
             if json {
                 say!("{}", serde_json::to_string_pretty(&stats)?);
@@ -3515,6 +3556,7 @@ mod tests {
             channel: "return vs throw".into(),
             path: None,
             kind: "type".into(),
+            cause: None,
             cases,
             example: json!({}),
         }

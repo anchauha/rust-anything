@@ -29,7 +29,7 @@ pub fn schema(command: &str) -> String {
 }
 
 /// The commands whose JSON carries a `schema`, for `--version --json`.
-pub const SCHEMAS: [&str; 18] = [
+pub const SCHEMAS: [&str; 19] = [
     "map",
     "gate",
     "diff",
@@ -48,6 +48,7 @@ pub const SCHEMAS: [&str; 18] = [
     "standing",
     "fallbacks",
     "explore",
+    "minimize",
 ];
 
 pub const LAST_GATE: &str = ".rust-anything/last-gate.json";

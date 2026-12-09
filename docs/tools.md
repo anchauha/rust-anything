@@ -137,6 +137,7 @@ Runs the built port against recorded cases.
 | `float_tolerance` | number |  | Floats match within this tolerance for this run (the one saved by record otherwise). Above 1e-6 needs allow_large_tolerance. |
 | `allow_large_tolerance` | boolean |  | Allow a float_tolerance above 1e-6. |
 | `redact` | boolean |  | Mismatches as shapes only: where they differ, types, lengths and hashes, never values or arguments; safe to paste into an issue or hand to another agent. |
+| `all` | boolean |  | Return every mismatch, not only the first 20 (`groups` always count them all, each with its likely cause and one example). |
 
 ## Profile workload
 
@@ -293,13 +294,14 @@ Read-only.
 
 Tool `cases` · CLI `rust-anything cases`
 
-What a recording holds, per function or class: cases, how many threw, the kinds of value each parameter took (string, number, bool, null, array, object, or a marker such as `$utf16`, `$bigint`, `$date`) and the kinds of result. Read-only; use it instead of scripting over cases.jsonl.
+What a recording holds, per function or class: cases, how many threw, the kinds of value each parameter took (string, number, bool, null, array, object, or a marker such as `$utf16`, `$bigint`, `$date`), the kinds of result, and where the cases came from (`sources`: generated, inputs, tests, fuzz). Read-only; use it instead of scripting over cases.jsonl. With `minimize`, lists the cases that add nothing new (exact duplicates, and generated cases whose argument shapes and outcome another case has) without changing anything; `rust-anything cases --minimize --write` drops them.
 
 Read-only.
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
 | `crate` | string | yes | Folder of the generated crate (holds rust-anything.json). |
+| `minimize` | boolean |  | List the cases a minimized recording would drop, and why. Writes nothing. |
 
 ## Port rules
 

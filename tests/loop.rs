@@ -2624,6 +2624,7 @@ fn ruby_modules_bridge_record_and_diff() {
     let cases = std::fs::read_to_string(dir.join("cases.jsonl"))
         .unwrap()
         .replace(r#","post":true"#, "");
+    let cases = common::without_sources(&cases);
     assert!(
         cases.contains(r#"{"fn":"digit","args":["7"],"ok":7}"#),
         "{cases}"
@@ -2913,6 +2914,7 @@ fn java_record_reads_classpath_for_classes_outside_the_tree() {
     let cases = std::fs::read_to_string(crate_dir.join("cases.jsonl"))
         .unwrap()
         .replace(r#","post":true"#, "");
+    let cases = common::without_sources(&cases);
     assert!(cases.contains("\"..ab\""), "{cases}");
     let _ = std::fs::remove_dir_all(&tmp);
 }
@@ -3000,6 +3002,7 @@ fn kotlin_record_reads_classpath_for_classes_outside_the_tree() {
     let cases = std::fs::read_to_string(crate_dir.join("cases.jsonl"))
         .unwrap()
         .replace(r#","post":true"#, "");
+    let cases = common::without_sources(&cases);
     assert!(cases.contains("\"..ab\""), "{cases}");
     let _ = std::fs::remove_dir_all(&tmp);
 }
@@ -3092,6 +3095,7 @@ fn java_classes_bridge_record_and_diff() {
     let cases = std::fs::read_to_string(dir.join("cases.jsonl"))
         .unwrap()
         .replace(r#","post":true"#, "");
+    let cases = common::without_sources(&cases);
     assert!(
         cases.contains(r#"{"fn":"digit","args":["7"],"ok":7}"#),
         "{cases}"
@@ -4697,6 +4701,7 @@ fn php_functions_bridge_record_and_diff() {
     let cases = std::fs::read_to_string(dir.join("cases.jsonl"))
         .unwrap()
         .replace(r#","post":true"#, "");
+    let cases = common::without_sources(&cases);
     assert!(
         cases.contains("\"ok\":{\"to\":2,\"be\":2,\"or\":1,\"not\":1}"),
         "{cases}"
@@ -4836,6 +4841,7 @@ fn php_required_nullable_parameter_is_recorded_with_null() {
     let cases = std::fs::read_to_string(dir.join("cases.jsonl"))
         .unwrap()
         .replace(r#","post":true"#, "");
+    let cases = common::without_sources(&cases);
     assert_eq!((recorded.cases, recorded.errors), (3, 0), "{cases}");
     for line in [
         r#"{"fn":"orZero","args":[{"$undefined":true}],"ok":0}"#,
@@ -4990,6 +4996,7 @@ fn php_static_methods_bridge_record_and_diff() {
     let cases = std::fs::read_to_string(dir.join("cases.jsonl"))
         .unwrap()
         .replace(r#","post":true"#, "");
+    let cases = common::without_sources(&cases);
     assert!(
         cases.contains("{\"fn\":\"clamp\",\"args\":[42,{\"$undefined\":true},50],\"ok\":42}"),
         "the default applies to an omitted middle argument: {cases}"
@@ -5085,6 +5092,7 @@ fn php_static_methods_with_same_name_bridge_record_and_diff() {
     let cases = std::fs::read_to_string(dir.join("cases.jsonl"))
         .unwrap()
         .replace(r#","post":true"#, "");
+    let cases = common::without_sources(&cases);
     assert!(
         cases.contains("{\"fn\":\"Str::length\",\"args\":[\"hello world\"],\"ok\":11}"),
         "{cases}"
@@ -5252,6 +5260,7 @@ fn csharp_static_methods_bridge_record_and_diff() {
     let cases = std::fs::read_to_string(dir.join("cases.jsonl"))
         .unwrap()
         .replace(r#","post":true"#, "");
+    let cases = common::without_sources(&cases);
     for expected in [
         "\"error_type\":\"System.ArgumentException\"",
         "\"error_type\":\"System.OverflowException\"",
@@ -5434,6 +5443,7 @@ fn csharp_nullable_list_items_are_recorded_with_null() {
     let cases = std::fs::read_to_string(dir.join("cases.jsonl"))
         .unwrap()
         .replace(r#","post":true"#, "");
+    let cases = common::without_sources(&cases);
     assert_eq!(recorded.cases, 2, "{recorded:?}\n{cases}");
     for line in [
         r#"{"fn":"Filled","args":[[1,{"$undefined":true},3]],"ok":2}"#,
@@ -5495,6 +5505,7 @@ fn python_float_subclass_records_as_its_float_value() {
     let cases = std::fs::read_to_string(dir.join("cases.jsonl"))
         .unwrap()
         .replace(r#","post":true"#, "");
+    let cases = common::without_sources(&cases);
     assert!(cases.contains(r#"{"$float": "0.0"}"#), "{cases}");
     assert!(!cases.contains("_F64"), "{cases}");
     // A pure-Python stand-in for the built package that returns plain floats.

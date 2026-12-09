@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Each recorded case keeps where it came from as an optional `from` field: the `--inputs` file and
+  line, the test name and test file:line for `--from-tests`, or the seed and round of the `fuzz
+  --keep` run that found it. A line without one is a generated case. `diff` shows it next to each
+  mismatch (text and JSON) and `cases` counts each function's cases by source. Older recordings
+  load as before.
+- `record --from-tests` captures Ruby test suites (RSpec, Minitest or any runner, e.g.
+  `-- bundle exec rspec`), with keyword arguments. TS/JS captures keep the Jest or Vitest test name,
+  Python captures keep pytest's test id or the unittest method.
+- `diff` groups mismatches by likely cause as well as by function and place: float rounding, int vs
+  float, number as text, null vs undefined, undefined vs missing, whitespace, letter case, unicode,
+  error class or error message. Each group prints one example case with its source, largest group
+  first. `diff --all` (MCP `all`) lists every mismatch instead of the first 20.
+- `cases --minimize` lists the cases that add nothing new: exact duplicates, and generated cases
+  whose argument shapes and outcome another case already has. Cases from tests, inputs files and
+  fuzz finds stay, and so does any case `known-diffs.jsonl` names. `--write` drops them
+  and keeps the recording trusted by `diff` and `gate`. JSON schema `rust-anything/minimize@1`.
+
 - C: `exports` and `analyze` find functions inside include guards, `#if 1` and `extern "C"`
   blocks. Functions under any other `#if`/`#ifdef` are listed with a blocker, since the recorded
   library may not compile them, and a `main` there (such as an `#ifdef TEST_MAIN` self-test) no

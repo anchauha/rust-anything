@@ -1099,6 +1099,7 @@ fn tool_schemas() -> Value {
                 "float_tolerance": { "type": "number", "description": "Floats match within this tolerance for this run (the one saved by record otherwise). Above 1e-6 needs allow_large_tolerance." },
                 "allow_large_tolerance": { "type": "boolean", "description": "Allow a float_tolerance above 1e-6." },
                 "redact": { "type": "boolean", "description": "Mismatches as shapes only: where they differ, types, lengths and hashes, never values or arguments; safe to paste into an issue or hand to another agent." },
+                "all": { "type": "boolean", "description": "Return every mismatch, not only the first 20 (`groups` always count them all, each with its likely cause and one example)." },
             }, "required": ["crate"] },
         },
         {
@@ -1199,8 +1200,11 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "cases",
-            "description": "What a recording holds, per function or class: cases, how many threw, the kinds of value each parameter took (string, number, bool, null, array, object, or a marker such as `$utf16`, `$bigint`, `$date`) and the kinds of result. Read-only; use it instead of scripting over cases.jsonl.",
-            "inputSchema": { "type": "object", "properties": { "crate": crate_dir }, "required": ["crate"] },
+            "description": "What a recording holds, per function or class: cases, how many threw, the kinds of value each parameter took (string, number, bool, null, array, object, or a marker such as `$utf16`, `$bigint`, `$date`), the kinds of result, and where the cases came from (`sources`: generated, inputs, tests, fuzz). Read-only; use it instead of scripting over cases.jsonl. With `minimize`, lists the cases that add nothing new (exact duplicates, and generated cases whose argument shapes and outcome another case has) without changing anything; `rust-anything cases --minimize --write` drops them.",
+            "inputSchema": { "type": "object", "properties": {
+                "crate": crate_dir,
+                "minimize": { "type": "boolean", "description": "List the cases a minimized recording would drop, and why. Writes nothing." },
+            }, "required": ["crate"] },
         },
         {
             "name": "rules",
@@ -1884,6 +1888,9 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             // `bench`, `report` and `refresh` reach the same decision through their own load.
             crate::bridge::Manifest::load(&crate_dir)?;
             let mut d = match profile {
+                Profile::Host if opt_bool(args, "all")?.unwrap_or(false) => {
+                    harness::diff_every(&opts)?
+                }
                 Profile::Host => harness::diff(&opts)?,
                 Profile::Android => harness::diff_android(
                     &opts,
@@ -2002,6 +2009,9 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             let crates: Vec<std::path::PathBuf> =
                 strings("crates")?.into_iter().map(Into::into).collect();
             serde_json::to_value(crate::port_map::map(&path("repo")?, &crates)?)?
+        }
+        "cases" if opt_bool(args, "minimize")?.unwrap_or(false) => {
+            serde_json::to_value(crate::cases::minimize(&path("crate")?, false)?)?
         }
         "cases" => serde_json::to_value(crate::cases::read(&path("crate")?)?)?,
         "rules" => serde_json::to_value(crate::rules::add(&path("root")?, &strings("add")?)?)?,

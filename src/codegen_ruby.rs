@@ -468,6 +468,11 @@ pub fn targets(m: &Manifest) -> serde_json::Value {
     )
 }
 
+/// The value codec the driver and the wrapper use, for the `record --from-tests` hook.
+pub(crate) fn codec() -> &'static str {
+    CODEC_RB
+}
+
 pub fn driver() -> String {
     format!("{CODEC_RB}\n{DRIVER_RB}")
 }

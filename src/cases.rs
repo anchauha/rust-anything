@@ -30,6 +30,11 @@ pub struct FunctionStats {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub kwargs: BTreeMap<String, Kinds>,
     pub results: Kinds,
+    /// Recorded lines by where they came from: `generated`, `inputs`, `tests`, `fuzz`, a
+    /// journal's source, or `unknown` for a recording made before sources were kept. Method
+    /// entries of a class have none: their calls are lines of the class.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub sources: BTreeMap<String, usize>,
 }
 
 #[derive(Debug, Serialize)]
@@ -214,7 +219,12 @@ pub fn read(crate_dir: &Path) -> Result<Stats> {
         );
     }
     let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-    let (functions, cases, torn) = scan(&bytes)?;
+    let (mut functions, cases, torn) = scan(&bytes)?;
+    count_sources(
+        &bytes,
+        &mut functions,
+        crate::recording::sources_kept(crate_dir),
+    );
     Ok(Stats {
         file: path.display().to_string(),
         cases,
@@ -262,6 +272,402 @@ pub fn text(s: &Stats) -> String {
         if !f.results.is_empty() {
             let _ = writeln!(out, "  result: {}", kinds_text(&f.results));
         }
+        if !f.sources.is_empty() {
+            let _ = writeln!(out, "  from: {}", kinds_text(&f.sources));
+        }
+    }
+    out
+}
+
+/// Adds to each function how many of its lines came from each source.
+fn count_sources(bytes: &[u8], functions: &mut [FunctionStats], kept: bool) {
+    for line in bytes.split(|&b| b == b'\n') {
+        let Some(case) = std::str::from_utf8(line)
+            .ok()
+            .filter(|l| !l.trim().is_empty())
+            .and_then(|l| parse_deep(l).ok())
+        else {
+            continue;
+        };
+        let Some(name) = case["fn"].as_str().or_else(|| case["class"].as_str()) else {
+            continue;
+        };
+        if let Some(f) = functions.iter_mut().find(|f| f.name == name) {
+            let source = crate::recording::source_kind(case.get(crate::recording::FROM), kept);
+            *f.sources.entry(source).or_default() += 1;
+        }
+    }
+}
+
+/// What `cases --minimize` found: the lines it drops and why. Nothing is written unless asked.
+#[derive(Debug, Serialize)]
+pub struct Minimized {
+    pub schema: String,
+    pub file: String,
+    /// Recorded lines before.
+    pub cases: usize,
+    /// Lines that stay.
+    pub kept: usize,
+    pub dropped: Vec<Dropped>,
+    /// Whether `cases.jsonl` was rewritten (`--write`).
+    pub written: bool,
+    /// Whether the recording says where each case came from. Without that (a recording made
+    /// before sources were kept) only exact duplicates are dropped.
+    pub sources_known: bool,
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct Dropped {
+    /// Line in `cases.jsonl`, from 1.
+    pub line: usize,
+    #[serde(rename = "fn")]
+    pub function: String,
+    /// `exact duplicate`, or `same shape and outcome` for a generated case.
+    pub reason: String,
+    /// The line that stays and covers it.
+    pub same_as: usize,
+    pub source: String,
+}
+
+/// The shape of a value, finer than its [`kind`]: the sign of a number, whether it is whole and
+/// whether it fits 32 bits or 53, whether a string is empty, ASCII or not and its rough length,
+/// the shapes inside a list and their order, and the keys of an object. Two generated arguments
+/// of one shape that give the same outcome test the same thing.
+fn shape(v: &Value) -> String {
+    match v {
+        Value::Null => "null".into(),
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => {
+            let x = n.as_f64().unwrap_or_default();
+            let sign = if x < 0.0 {
+                "-"
+            } else if x > 0.0 {
+                "+"
+            } else {
+                "0"
+            };
+            let whole = if n.is_f64() && x.fract() != 0.0 {
+                "frac"
+            } else if n.is_f64() {
+                "float"
+            } else {
+                "int"
+            };
+            let size = match x.abs() {
+                a if a < 2f64.powi(31) => "",
+                a if a < 2f64.powi(53) => "big",
+                _ => "huge",
+            };
+            format!("{whole}{sign}{size}")
+        }
+        Value::String(text) => {
+            let len = match text.chars().count() {
+                0 => return "\"\"".into(),
+                1 => "1",
+                2..=8 => "short",
+                9..=64 => "medium",
+                _ => "long",
+            };
+            let chars = if !text.is_ascii() {
+                "unicode"
+            } else if text.trim().is_empty() {
+                "space"
+            } else if text.trim() != text {
+                "padded"
+            } else {
+                "ascii"
+            };
+            format!("str:{chars}:{len}")
+        }
+        Value::Array(items) if items.len() <= 4 => {
+            let inner: Vec<String> = items.iter().map(shape).collect();
+            format!("[{}]{}", inner.join(","), order(items))
+        }
+        Value::Array(items) => {
+            let mut inner: Vec<String> = items.iter().map(shape).collect();
+            inner.sort();
+            inner.dedup();
+            format!("[{}…]{}", inner.join("|"), order(items))
+        }
+        Value::Object(o) => match o.iter().next() {
+            Some((k, inner)) if o.len() == 1 && k.starts_with('$') => match inner {
+                Value::String(s) if s.len() <= 16 => format!("{k}:{s}"),
+                _ => format!("{k}:{}", shape(inner)),
+            },
+            _ => {
+                let keys: Vec<String> =
+                    o.iter().map(|(k, x)| format!("{k}:{}", shape(x))).collect();
+                format!("{{{}}}", keys.join(","))
+            }
+        },
+    }
+}
+
+/// `<` for a list of numbers or strings in ascending order, `>` for descending, `~` for neither:
+/// a sort or a search tells those apart.
+fn order(items: &[Value]) -> &'static str {
+    if items.len() < 2 {
+        return "";
+    }
+    let numbers: Option<Vec<f64>> = items.iter().map(Value::as_f64).collect();
+    let texts: Option<Vec<&str>> = items.iter().map(Value::as_str).collect();
+    let (up, down) = match (numbers, texts) {
+        (Some(n), _) => (
+            n.windows(2).all(|w| w[0] <= w[1]),
+            n.windows(2).all(|w| w[0] >= w[1]),
+        ),
+        (_, Some(t)) => (
+            t.windows(2).all(|w| w[0] <= w[1]),
+            t.windows(2).all(|w| w[0] >= w[1]),
+        ),
+        _ => return "",
+    };
+    match (up, down) {
+        (true, _) => "<",
+        (_, true) => ">",
+        _ => "~",
+    }
+}
+
+/// A line without its source, numbers and key order made canonical: two lines with the same
+/// identity record the same call with the same outcome.
+fn identity(case: &Value) -> String {
+    let mut c = case.clone();
+    if let Some(map) = c.as_object_mut() {
+        map.remove(crate::recording::FROM);
+        map.remove("module");
+    }
+    crate::fuzz::norm(&c).to_string()
+}
+
+/// The function, the shapes of its arguments and what it did: everything but the values of the
+/// arguments. `None` for a class scenario, which is a sequence and never merged.
+fn signature(case: &Value) -> Option<String> {
+    let name = case["fn"].as_str()?;
+    let mut outcome = case.clone();
+    if let Some(map) = outcome.as_object_mut() {
+        for key in ["fn", "args", "kwargs", "module", crate::recording::FROM] {
+            map.remove(key);
+        }
+    }
+    let kwargs: Vec<String> = case["kwargs"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(k, v)| format!("{k}={}", shape(v)))
+        .collect();
+    let args: Vec<String> = case["args"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(shape)
+        .collect();
+    Some(format!(
+        "{name}\0{}\0{}\0{}",
+        args.join(","),
+        kwargs.join(","),
+        crate::fuzz::norm(&outcome)
+    ))
+}
+
+/// The lines of a recording to drop: exact duplicates of an earlier line (any source), and
+/// generated cases whose argument shapes and outcome a kept line already has. Cases from tests,
+/// inputs files, fuzz finds and journals stay, and so does any case a `known-diffs.jsonl` entry
+/// names. Returns the dropped lines and the number of recorded lines.
+fn plan(text: &str, kept: bool, known: &[Value]) -> Result<(Vec<Dropped>, usize)> {
+    let named: std::collections::HashSet<String> = known
+        .iter()
+        .filter(|e| e.get("args").is_some())
+        .map(|e| crate::fuzz::key(&e["fn"], &e["args"]))
+        .collect();
+    let mut lines = Vec::new();
+    let all: Vec<&str> = text.lines().collect();
+    for (i, line) in all.iter().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let case = match parse_deep(line) {
+            Ok(case) => case,
+            Err(_) if i + 1 == all.len() => {
+                bail!(
+                    "the last line of {CASES} does not parse: a recording may be running; try again when it is done"
+                )
+            }
+            Err(e) => return Err(e).with_context(|| format!("{CASES} line {}", i + 1)),
+        };
+        lines.push((i + 1, case));
+    }
+    let source =
+        |case: &Value| crate::recording::source_kind(case.get(crate::recording::FROM), kept);
+    let mut exact: BTreeMap<String, usize> = BTreeMap::new();
+    let mut shapes: BTreeMap<String, usize> = BTreeMap::new();
+    let mut dropped = Vec::new();
+    let name = |case: &Value| {
+        case["fn"]
+            .as_str()
+            .or_else(|| case["class"].as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
+    let mut stays = vec![true; lines.len()];
+    for (n, (_, case)) in lines.iter().enumerate() {
+        let id = identity(case);
+        let Some(&first) = exact.get(&id) else {
+            exact.insert(id, n);
+            continue;
+        };
+        let (gone, stay) = if source(&lines[first].1) == "generated" && source(case) != "generated"
+        {
+            exact.insert(id, n);
+            (first, n)
+        } else {
+            (n, first)
+        };
+        stays[gone] = false;
+        dropped.push(Dropped {
+            line: lines[gone].0,
+            function: name(case),
+            reason: "exact duplicate".into(),
+            same_as: lines[stay].0,
+            source: source(&lines[gone].1),
+        });
+    }
+    let generated = |case: &Value| source(case) == "generated";
+    let protected = |case: &Value| {
+        crate::fuzz::case_keys(case)
+            .iter()
+            .any(|k| named.contains(k))
+    };
+    for (n, (line, case)) in lines.iter().enumerate() {
+        if stays[n]
+            && !generated(case)
+            && let Some(sig) = signature(case)
+        {
+            shapes.entry(sig).or_insert(*line);
+        }
+    }
+    for (n, (line, case)) in lines.iter().enumerate() {
+        if !stays[n] || !generated(case) {
+            continue;
+        }
+        let Some(sig) = signature(case) else {
+            continue;
+        };
+        match shapes.get(&sig) {
+            Some(&first) if !protected(case) => dropped.push(Dropped {
+                line: *line,
+                function: name(case),
+                reason: "same shape and outcome".into(),
+                same_as: first,
+                source: source(case),
+            }),
+            Some(_) => {}
+            None => {
+                shapes.insert(sig, *line);
+            }
+        }
+    }
+    dropped.sort_by_key(|d| d.line);
+    Ok((dropped, lines.len()))
+}
+
+/// `cases --minimize`: what dropping the cases that add nothing new would remove from the
+/// recording, and with `write`, the recording without them. The kept lines stay byte for byte,
+/// and `recorded-from.json` gets the new hash, so `diff` and `gate` still trust the recording.
+pub fn minimize(crate_dir: &Path, write: bool) -> Result<Minimized> {
+    let path = crate_dir.join(CASES);
+    if !path.exists() {
+        bail!(
+            "no {CASES} in {} (run `rust-anything record` first)",
+            crate_dir.display()
+        );
+    }
+    let _lock = if write {
+        Some(crate::fuzz::RecordingLock::take_recovered(
+            &std::path::absolute(crate_dir)?,
+        )?)
+    } else {
+        None
+    };
+    let text =
+        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let kept = crate::recording::sources_kept(crate_dir);
+    let known = crate::recording::known_diffs(crate_dir).unwrap_or_default();
+    let (dropped, cases) = plan(&text, kept, &known)?;
+    let written = write && !dropped.is_empty();
+    if written {
+        let gone: std::collections::HashSet<usize> = dropped.iter().map(|d| d.line).collect();
+        let mut out = String::with_capacity(text.len());
+        for (i, line) in text.lines().enumerate() {
+            if !line.trim().is_empty() && !gone.contains(&(i + 1)) {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        let tmp = crate_dir.join(format!(".{CASES}.minimize.{}.tmp", std::process::id()));
+        std::fs::write(&tmp, out).with_context(|| format!("writing {}", tmp.display()))?;
+        std::fs::rename(&tmp, &path).with_context(|| format!("writing {}", path.display()))?;
+        crate::recording::rehash_cases(
+            crate_dir,
+            serde_json::json!({ "dropped": dropped.len(), "from": cases }),
+        )?;
+    }
+    Ok(Minimized {
+        schema: crate::state::schema("minimize"),
+        file: path.display().to_string(),
+        cases,
+        kept: cases - dropped.len(),
+        dropped,
+        written,
+        sources_known: kept,
+    })
+}
+
+/// The report of `cases --minimize`, largest functions first, with the line each dropped one
+/// duplicates.
+pub fn minimize_text(m: &Minimized) -> String {
+    let mut out = format!(
+        "{}: {} of {} {} add nothing new\n",
+        m.file,
+        m.dropped.len(),
+        m.cases,
+        if m.cases == 1 { "case" } else { "cases" }
+    );
+    if !m.sources_known {
+        out.push_str(
+            "This recording does not say where its cases came from (recorded before sources were \
+             kept): only exact duplicates are dropped. Record again to drop generated cases that \
+             repeat a shape and outcome.\n",
+        );
+    }
+    let mut by_fn: BTreeMap<&str, Vec<&Dropped>> = BTreeMap::new();
+    for d in &m.dropped {
+        by_fn.entry(&d.function).or_default().push(d);
+    }
+    let mut groups: Vec<_> = by_fn.into_iter().collect();
+    groups.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then(a.0.cmp(b.0)));
+    for (function, list) in groups {
+        let _ = writeln!(out, "\n{function}: {} dropped", list.len());
+        for d in list.iter().take(20) {
+            let _ = writeln!(
+                out,
+                "  line {}: {}, {} (same as line {})",
+                d.line, d.source, d.reason, d.same_as
+            );
+        }
+        if list.len() > 20 {
+            let _ = writeln!(out, "  ... and {} more", list.len() - 20);
+        }
+    }
+    if m.written {
+        let _ = writeln!(
+            out,
+            "\nWrote {CASES}: {} cases left. If the original keeps state between calls, record \
+             again instead: the cases left were recorded after the dropped ones ran.",
+            m.kept
+        );
+    } else if !m.dropped.is_empty() {
+        out.push_str("\nNothing written: run again with --write to drop them.\n");
     }
     out
 }
@@ -428,5 +834,176 @@ mod tests {
             text(&s)
         );
         assert!(text(&s).contains("C: 1 case, 0 threw (0%)"), "{}", text(&s));
+    }
+
+    fn dropped_lines(text: &str, kept: bool, known: &[Value]) -> Vec<(usize, &'static str, usize)> {
+        plan(text, kept, known)
+            .unwrap()
+            .0
+            .into_iter()
+            .map(|d| {
+                let reason = if d.reason == "exact duplicate" {
+                    "exact"
+                } else {
+                    "shape"
+                };
+                (d.line, reason, d.same_as)
+            })
+            .collect()
+    }
+
+    const RECORDING: &str = concat!(
+        r#"{"fn":"f","args":[0,2],"ok":0}"#,
+        "\n",
+        r#"{"fn":"f","args":[0,5],"ok":0}"#,
+        "\n",
+        r#"{"fn":"f","args":[2,0],"ok":0}"#,
+        "\n",
+        r#"{"fn":"f","args":[0,9],"ok":0,"from":{"source":"tests","line":3}}"#,
+        "\n",
+        r#"{"fn":"f","args":[0,9],"ok":0,"from":{"source":"inputs","line":1}}"#,
+        "\n",
+        r#"{"fn":"f","args":[0,4],"ok":0,"from":{"source":"tests","line":8}}"#,
+        "\n",
+        r#"{"fn":"f","args":[0,3000000000],"ok":0}"#,
+        "\n",
+        r#"{"fn":"f","args":[0,7],"error":"boom"}"#,
+        "\n",
+        r#"{"fn":"f","args":[0,2],"ok":0}"#,
+        "\n",
+    );
+
+    #[test]
+    fn minimizing_drops_generated_repeats_and_exact_duplicates_only() {
+        assert_eq!(
+            dropped_lines(RECORDING, true, &[]),
+            vec![
+                (1, "shape", 4),
+                (2, "shape", 4),
+                (5, "exact", 4),
+                (9, "exact", 1)
+            ]
+        );
+    }
+
+    #[test]
+    fn without_sources_only_exact_duplicates_go_and_known_diffs_stay() {
+        assert_eq!(
+            dropped_lines(RECORDING, false, &[]),
+            vec![(5, "exact", 4), (9, "exact", 1)]
+        );
+        let known = [serde_json::json!({ "fn": "f", "args": [0, 5], "actual": { "ok": 1 } })];
+        assert_eq!(
+            dropped_lines(RECORDING, true, &known),
+            vec![(1, "shape", 4), (5, "exact", 4), (9, "exact", 1)]
+        );
+    }
+
+    #[test]
+    fn shapes_keep_order_size_and_text_kind_apart() {
+        let s = |v: Value| shape(&v);
+        assert_ne!(
+            s(serde_json::json!([1, 2, 3])),
+            s(serde_json::json!([3, 1, 2]))
+        );
+        assert_ne!(
+            s(serde_json::json!(5)),
+            s(serde_json::json!(9_007_199_254_740_993_u64))
+        );
+        assert_ne!(s(serde_json::json!(5)), s(serde_json::json!(-5)));
+        assert_ne!(s(serde_json::json!(1.0)), s(serde_json::json!(1.5)));
+        assert_ne!(s(serde_json::json!("ab")), s(serde_json::json!("é")));
+        assert_ne!(s(serde_json::json!("ab")), s(serde_json::json!(" ab")));
+        assert_ne!(s(serde_json::json!("")), s(serde_json::json!(" ")));
+        assert_eq!(s(serde_json::json!("ab")), s(serde_json::json!("cd")));
+        assert_eq!(
+            s(serde_json::json!({ "$num": "NaN" })),
+            "$num:NaN".to_string()
+        );
+        assert_ne!(
+            s(serde_json::json!({ "a": 1 })),
+            s(serde_json::json!({ "b": 1 }))
+        );
+    }
+
+    #[test]
+    fn of_two_exact_duplicates_the_one_from_a_test_stays() {
+        let text = concat!(
+            r#"{"fn":"f","args":[1],"ok":1}"#,
+            "\n",
+            r#"{"fn":"f","args":[1],"ok":1,"from":{"source":"tests","line":2}}"#,
+            "\n",
+            r#"{"fn":"f","args":[1],"ok":1}"#,
+            "\n",
+        );
+        assert_eq!(
+            dropped_lines(text, true, &[]),
+            vec![(1, "exact", 2), (3, "exact", 2)]
+        );
+    }
+
+    #[test]
+    fn a_class_scenario_is_never_merged_by_shape() {
+        let text = concat!(
+            r#"{"class":"C","ctor":[1],"calls":[],"results":[{"ok":true}]}"#,
+            "\n",
+            r#"{"class":"C","ctor":[2],"calls":[],"results":[{"ok":true}]}"#,
+            "\n",
+        );
+        assert!(dropped_lines(text, true, &[]).is_empty());
+    }
+
+    #[test]
+    fn a_torn_last_line_stops_the_minimizing() {
+        let err = plan(
+            "{\"fn\":\"f\",\"args\":[],\"ok\":1}\n{\"fn\":\"f\"",
+            true,
+            &[],
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("recording may be running"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn minimize_writes_only_when_asked_and_keeps_the_recording_trusted() {
+        let dir = std::env::temp_dir().join(format!("ra-cases-minimize-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(CASES), RECORDING).unwrap();
+        std::fs::write(
+            dir.join(crate::recording::RECORDED_FROM),
+            serde_json::json!({ "sources": true, "cases": 9, "cases_hash": "x" }).to_string(),
+        )
+        .unwrap();
+        let dry = minimize(&dir, false).unwrap();
+        let untouched = std::fs::read_to_string(dir.join(CASES)).unwrap();
+        let wrote = minimize(&dir, true).unwrap();
+        let after = std::fs::read_to_string(dir.join(CASES)).unwrap();
+        let tampered = crate::recording::cases_tampered(&dir);
+        let again = minimize(&dir, false).unwrap();
+        let stats = read(&dir).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((dry.cases, dry.kept, dry.written), (9, 5, false));
+        assert_eq!(untouched, RECORDING);
+        assert!(wrote.written);
+        assert_eq!(after.lines().count(), 5);
+        assert!(after.contains(r#"{"fn":"f","args":[0,3000000000],"ok":0}"#));
+        assert_eq!(tampered, None);
+        assert!(again.dropped.is_empty());
+        let text = minimize_text(&dry);
+        assert!(text.contains("4 of 9 cases add nothing new"), "{text}");
+        assert!(
+            text.contains("line 1: generated, same shape and outcome (same as line 4)"),
+            "{text}"
+        );
+        assert!(text.contains("run again with --write"), "{text}");
+        assert_eq!(
+            stats.functions[0].sources,
+            BTreeMap::from([("generated".into(), 3), ("tests".into(), 2)])
+        );
+        assert!(super::text(&stats).contains("  from: generated 3, tests 2\n"));
     }
 }

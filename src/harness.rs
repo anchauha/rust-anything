@@ -341,7 +341,13 @@ pub(crate) fn generate_cases_salted(
     if let Some(path) = opts.inputs.filter(|_| salt == 0) {
         let text =
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        for case in parse_inputs(opts, manifest, &text, |n| format!("{}:{n}", path.display()))? {
+        for mut case in parse_inputs(opts, manifest, &text, |n| format!("{}:{n}", path.display()))?
+        {
+            if case[crate::recording::FROM]["source"] == "inputs"
+                && case[crate::recording::FROM].get("file").is_none()
+            {
+                case[crate::recording::FROM]["file"] = json!(path.display().to_string());
+            }
             if case.get("class").is_none() {
                 inputs.push(case.clone());
             }
@@ -361,6 +367,9 @@ pub(crate) fn generate_cases_salted(
             continue;
         };
         case["module"] = Value::String(module_for(&f.file)?);
+        if let Some(map) = case.as_object_mut() {
+            map.remove(crate::recording::FROM);
+        }
         cases.push(case);
         nested += 1;
     }
@@ -412,6 +421,14 @@ pub(crate) fn parse_inputs(
                 at(i + 1)
             )
         })?;
+        if !case[crate::recording::FROM].is_object()
+            && let Some(map) = case.as_object_mut()
+        {
+            map.insert(
+                crate::recording::FROM.into(),
+                json!({ "source": "inputs", "line": i + 1 }),
+            );
+        }
         if let Some(n) = oversized_integer(line) {
             bail!(
                 "{}: {n} is an integer beyond 64 bits and would be read as a float: write \
@@ -737,6 +754,7 @@ pub fn record_exploring(
         );
     }
     refuse_recorded_secrets(&out, previous, unicode_env())?;
+    crate::recording::stamp_recording(&out, &cases)?;
     let explored = crate::explore::recorded_summaries(
         &graphs,
         &std::fs::read_to_string(&out).unwrap_or_default(),
@@ -752,6 +770,7 @@ pub fn record_exploring(
             "dropped": dropped.len(),
             "inapplicable": inapplicable.len(),
             "explored": explored,
+            "sources": true,
         });
         // What the original ran under, so a later `diff` on another version can say so.
         if let Some(runtime) = crate::recording::runtime_identity(manifest.language) {
@@ -923,6 +942,7 @@ pub fn record_android(opts: &RecordOptions, device: Option<&str>) -> Result<Reco
     } = generate_cases(opts, &manifest)?;
     let _ = std::fs::remove_file(opts.crate_dir.join(WORK_DIR).join(TIMED_OUT));
     let out = crate::android_device::record(opts.crate_dir, &manifest, &cases, device)?;
+    crate::recording::stamp_recording(&out, &cases)?;
     if let Some(fingerprint) = &fingerprint {
         // The original ran in the device's zone, which this machine's says nothing about.
         crate::recording::save_recorded_from(
@@ -930,7 +950,7 @@ pub fn record_android(opts: &RecordOptions, device: Option<&str>) -> Result<Reco
             &manifest,
             fingerprint,
             None,
-            serde_json::json!({ "time_zone": null }),
+            serde_json::json!({ "time_zone": null, "sources": true }),
         )?;
     }
     let mut outcome = summarize(opts, &out, traps, regex_functions, None)?;
@@ -1868,6 +1888,12 @@ pub fn diff(opts: &DiffOptions) -> Result<DiffOutcome> {
     Ok(outcome)
 }
 
+/// `diff` with every mismatch listed, for `diff --all`.
+pub fn diff_every(opts: &DiffOptions) -> Result<DiffOutcome> {
+    let _lock = crate::fuzz::RecordingLock::take_recovered(&std::path::absolute(opts.crate_dir)?)?;
+    diff_full(opts)
+}
+
 /// Like `diff`, without truncating `mismatches`, so callers can inspect per-function results.
 pub fn diff_full(opts: &DiffOptions) -> Result<DiffOutcome> {
     let port = crate::state::port_version(opts.crate_dir);
@@ -2104,10 +2130,10 @@ pub(crate) fn settle(opts: &DiffOptions, exact: DiffOutcome) -> Result<DiffOutco
             outcome.not_rerun
         ));
     }
-    Ok(crate::recording::apply_known(
-        outcome,
-        &crate::recording::known_diffs(opts.crate_dir)?,
-    ))
+    let mut outcome =
+        crate::recording::apply_known(outcome, &crate::recording::known_diffs(opts.crate_dir)?);
+    crate::mismatch::attach_sources(&mut outcome.mismatches, opts.crate_dir);
+    Ok(outcome)
 }
 
 pub(crate) fn diff_exact(opts: &DiffOptions) -> Result<DiffOutcome> {
