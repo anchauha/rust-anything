@@ -58,11 +58,18 @@ pub fn rust_literal(default: &str) -> Option<String> {
         "None" => return None,
         _ => {}
     }
+    if d.strip_prefix(['+', '-'])
+        .is_some_and(|rest| rest.starts_with(['+', '-']))
+    {
+        return None;
+    }
     if let Some(n) = crate::lang::parse_int_literal(d) {
         return Some(n.to_string());
     }
     let digits = d.replace('_', "");
-    if (digits.contains('.') || digits.contains('e')) && digits.parse::<f64>().is_ok() {
+    if (digits.contains('.') || digits.contains('e'))
+        && digits.parse::<f64>().is_ok_and(f64::is_finite)
+    {
         let digits = digits.strip_prefix('+').unwrap_or(&digits);
         return Some(if digits.starts_with('.') {
             format!("0{digits}")
@@ -2365,6 +2372,11 @@ mod tests {
         assert_eq!(rust_literal("0.5").as_deref(), Some("0.5"));
         assert_eq!(rust_literal(".5").as_deref(), Some("0.5"));
         assert_eq!(rust_literal("-.5").as_deref(), Some("-0.5"));
+        assert_eq!(rust_literal("+2").as_deref(), Some("2"));
+        assert_eq!(rust_literal("+.25").as_deref(), Some("0.25"));
+        assert_eq!(rust_literal("++2"), None);
+        assert_eq!(rust_literal("++.25"), None);
+        assert_eq!(rust_literal("1e400"), None);
         assert_eq!(rust_literal("True").as_deref(), Some("true"));
         assert_eq!(rust_literal("None"), None);
         assert_eq!(rust_literal("[]"), None);

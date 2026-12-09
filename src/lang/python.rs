@@ -1912,6 +1912,51 @@ fn inside_inner_def(node: Node, body: Node) -> bool {
     false
 }
 
+/// Infer the dialect type of an unannotated default value expression.
+fn default_literal_type(value: Option<Node>, source: &str) -> &'static str {
+    let Some(value) = value else {
+        return "unknown";
+    };
+    let (literal, signed) = match value.kind() {
+        "unary_operator"
+            if value
+                .child_by_field_name("operator")
+                .is_some_and(|op| matches!(text(op, source), "-" | "+")) =>
+        {
+            let Some(arg) = value.child_by_field_name("argument") else {
+                return "unknown";
+            };
+            if !matches!(arg.kind(), "integer" | "float") {
+                return "unknown";
+            }
+            (arg, true)
+        }
+        _ => (value, false),
+    };
+    let literal_text = text(literal, source);
+    match literal.kind() {
+        "integer" | "float" if literal_text.ends_with(['j', 'J']) => "unknown",
+        "integer" | "float"
+            if signed && crate::codegen_py::rust_literal(text(value, source)).is_none() =>
+        {
+            "unknown"
+        }
+        "float"
+            if !literal_text
+                .replace('_', "")
+                .parse::<f64>()
+                .is_ok_and(f64::is_finite) =>
+        {
+            "unknown"
+        }
+        "integer" => "int",
+        "float" => "number",
+        "string" => "string",
+        "true" | "false" => "boolean",
+        _ => "unknown",
+    }
+}
+
 /// Parameters in the type dialect, and a reason when the signature cannot cross a bridge.
 fn parameters(node: Node, source: &str, method: bool) -> (Vec<Param>, Option<String>) {
     let mut params = Vec::new();
@@ -1951,13 +1996,7 @@ fn parameters(node: Node, source: &str, method: bool) -> (Vec<Param>, Option<Str
                 let default = value.map(|v| text(v, source).to_string());
                 let ty = match p.child_by_field_name("type") {
                     Some(t) => to_ts_type(text(t, source)),
-                    None => match value.map(|v| v.kind()) {
-                        Some("integer") => "int".into(),
-                        Some("float") => "number".into(),
-                        Some("string") => "string".into(),
-                        Some("true" | "false") => "boolean".into(),
-                        _ => "unknown".into(),
-                    },
+                    None => default_literal_type(value, source).into(),
                 };
                 Param {
                     name: name(p.child_by_field_name("name")),
@@ -3175,6 +3214,38 @@ mod tests {
                 "import setuptools\nsetuptools.setup(install_requires=(\"httpx==0.27\", 'pyyaml'))\n"
             ),
             ["httpx", "pyyaml"]
+        );
+    }
+
+    #[test]
+    fn signed_numeric_default_parameters_keep_int_and_number_types() {
+        let source = "def shift(n=-1, scale=-0.5, step=+2, bias=+.25, im=-1j, hexv=-0x10, dbl=++2, \
+                      flags=0xFF, mode=0o644, big=99999999999999999999, huge=1e400, pim=2j, \
+                      neg_big=-99999999999999999999) -> int:\n    return 0\n";
+        let (fns, _) = exports("m.py", source);
+        let f = fns.iter().find(|f| f.name == "shift").unwrap();
+        let types: Vec<(&str, &str, Option<&str>)> = f
+            .params
+            .iter()
+            .map(|p| (p.name.as_str(), p.ts_type.as_str(), p.default.as_deref()))
+            .collect();
+        assert_eq!(
+            types,
+            [
+                ("n", "int", Some("-1")),
+                ("scale", "number", Some("-0.5")),
+                ("step", "int", Some("+2")),
+                ("bias", "number", Some("+.25")),
+                ("im", "unknown", Some("-1j")),
+                ("hexv", "int", Some("-0x10")),
+                ("dbl", "unknown", Some("++2")),
+                ("flags", "int", Some("0xFF")),
+                ("mode", "int", Some("0o644")),
+                ("big", "int", Some("99999999999999999999")),
+                ("huge", "unknown", Some("1e400")),
+                ("pim", "unknown", Some("2j")),
+                ("neg_big", "unknown", Some("-99999999999999999999")),
+            ]
         );
     }
 }

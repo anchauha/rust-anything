@@ -554,6 +554,16 @@ fn boxed(t: &str) -> String {
     }
 }
 
+fn default_java_value(t: &str) -> &'static str {
+    match t.trim() {
+        "int" | "long" | "short" | "byte" | "char" => "0",
+        "double" => "0.0",
+        "float" => "0.0f",
+        "boolean" => "false",
+        _ => "null",
+    }
+}
+
 /// The native class: loads the Rust library and calls the dispatcher.
 pub fn native_class(m: &Manifest, api: &crate::codegen::PortApi) -> String {
     let class = java_native_class(m);
@@ -1239,20 +1249,20 @@ pub fn shadows(m: &Manifest, api: &crate::codegen::PortApi) -> Vec<(String, Stri
                     boxed(ret)
                 )
             };
-            let (decl, expect, give) = if ret == "void" {
+            let (expect, give) = if ret == "void" {
                 (
-                    "",
-                    "        Object raExpected = null;\n        {simple}.{name}({call_args});\n",
+                    "        Object raExpected = null;\n        RuntimeException raOrigErr = null;\n        try {\n            {simple}.{name}({call_args});\n        } catch (RuntimeException raErr) {\n            raOrigErr = raErr;\n        }\n".to_string(),
                     "return;",
                 )
             } else {
                 (
-                    "",
-                    "        {ret} raExpected = {simple}.{name}({call_args});\n",
+                    format!(
+                        "        {{ret}} raExpected = {};\n        RuntimeException raOrigErr = null;\n        try {{\n            raExpected = {{simple}}.{{name}}({{call_args}});\n        }} catch (RuntimeException raErr) {{\n            raOrigErr = raErr;\n        }}\n",
+                        default_java_value(ret)
+                    ),
                     "return raExpected;",
                 )
             };
-            let _ = decl;
             let expect = expect
                 .replace("{simple}", &simple)
                 .replace("{name}", &name)
@@ -1283,8 +1293,8 @@ pub fn shadows(m: &Manifest, api: &crate::codegen::PortApi) -> Vec<(String, Stri
                 "    @SuppressWarnings(\"unchecked\")\n    public static {ret} {name}({params}) {{\n        if (MODE.equals(\"new\")) {{\n{new_mode}        }}\n{copies}{expect}\
                  \x20       if (!MODE.equals(\"old\")) {{\n            Object raActual;\n            try {{\n                java.util.Map<String, Object> raFx = rustanything.{native}.effects(\"{}\"{port_call_args});\n\
                  \x20               java.util.List<Object> raAfter = (java.util.List<Object>) raFx.get(\"after\");\n{write_back}\
-                 \x20               raActual = raFx.get(\"error\") != null ? new RuntimeException(String.valueOf(raFx.get(\"error\"))) : {ret_value};\n            }} catch (RuntimeException raErr) {{\n                raActual = raErr;\n            }}\n\
-                 \x20           if (raActual instanceof Throwable) {{\n                compare(\"{name}\", raExpected, raActual);\n            }} else {{\n                compare(\"{name}\", java.util.Arrays.<Object>asList({}), java.util.Arrays.<Object>asList({}));\n            }}\n        }}\n        {give}\n    }}\n",
+                 \x20               raActual = raFx.get(\"error\") != null ? rustanything.RustAnythingError.from(String.valueOf(raFx.get(\"error\"))) : {ret_value};\n            }} catch (RuntimeException raErr) {{\n                raActual = raErr;\n            }}\n\
+                 \x20           Object raWant = raOrigErr != null ? raOrigErr : raExpected;\n            if (raOrigErr != null || raActual instanceof Throwable) {{\n                compare(\"{name}\", raWant, raActual);\n            }} else {{\n                compare(\"{name}\", java.util.Arrays.<Object>asList({}), java.util.Arrays.<Object>asList({}));\n            }}\n        }}\n        if (raOrigErr != null) {{\n            throw raOrigErr;\n        }}\n        {give}\n    }}\n",
                 f.name,
                 want.join(", "),
                 got.join(", "),
@@ -1307,17 +1317,20 @@ pub fn shadows(m: &Manifest, api: &crate::codegen::PortApi) -> Vec<(String, Stri
         let method = if ret == "void" {
             format!(
                 "    @SuppressWarnings(\"unchecked\")\n    public static void {name}({params}) {{\n        if (MODE.equals(\"new\")) {{\n            {port};\n            return;\n        }}\n\
-                 \x20       {simple}.{name}({call_args});\n        if (!MODE.equals(\"old\")) {{\n            try {{\n                {port};\n                compare(\"{name}\", null, null);\n\
-                 \x20           }} catch (RuntimeException raErr) {{\n                compare(\"{name}\", null, raErr);\n            }}\n        }}\n    }}\n",
+                 \x20       RuntimeException raOrigErr = null;\n        try {{\n            {simple}.{name}({call_args});\n        }} catch (RuntimeException raErr) {{\n            raOrigErr = raErr;\n        }}\n\
+                 \x20       if (!MODE.equals(\"old\")) {{\n            Object raActual = null;\n            try {{\n                {port};\n            }} catch (RuntimeException raErr) {{\n                raActual = raErr;\n            }}\n            compare(\"{name}\", raOrigErr, raActual);\n        }}\n\
+                 \x20       if (raOrigErr != null) {{\n            throw raOrigErr;\n        }}\n    }}\n",
                 params = params.join(", "),
             )
         } else {
             format!(
                 "    @SuppressWarnings(\"unchecked\")\n    public static {ret} {name}({params}) {{\n        if (MODE.equals(\"new\")) {{\n            return ({b}) {port};\n        }}\n\
-                 \x20       {ret} raExpected = {simple}.{name}({call_args});\n        if (!MODE.equals(\"old\")) {{\n            Object raActual;\n            try {{\n                raActual = {port};\n\
-                 \x20           }} catch (RuntimeException raErr) {{\n                raActual = raErr;\n            }}\n            compare(\"{name}\", raExpected, raActual);\n        }}\n        return raExpected;\n    }}\n",
+                 \x20       {ret} raExpected = {default_val};\n        RuntimeException raOrigErr = null;\n        try {{\n            raExpected = {simple}.{name}({call_args});\n        }} catch (RuntimeException raErr) {{\n            raOrigErr = raErr;\n        }}\n\
+                 \x20       if (!MODE.equals(\"old\")) {{\n            Object raActual;\n            try {{\n                raActual = {port};\n            }} catch (RuntimeException raErr) {{\n                raActual = raErr;\n            }}\n            Object raWant = raOrigErr != null ? raOrigErr : raExpected;\n            compare(\"{name}\", raWant, raActual);\n        }}\n\
+                 \x20       if (raOrigErr != null) {{\n            throw raOrigErr;\n        }}\n        return raExpected;\n    }}\n",
                 params = params.join(", "),
                 b = boxed(ret),
+                default_val = default_java_value(ret),
             )
         };
         match classes.iter_mut().find(|(c, _)| *c == class) {
@@ -1335,6 +1348,11 @@ pub fn shadows(m: &Manifest, api: &crate::codegen::PortApi) -> Vec<(String, Stri
             } else {
                 format!("shadow/{}/{simple}Shadow.java", package.replace('.', "/"))
             };
+            let same_message = if m.messages {
+                "\n                && java.util.Objects.equals(\n                    java.util.Objects.toString(((Throwable) expected).getMessage(), \"\"),\n                    java.util.Objects.toString(((Throwable) actual).getMessage(), \"\"))"
+            } else {
+                ""
+            };
             let mut out = String::new();
             if !package.is_empty() {
                 let _ = writeln!(out, "package {package};\n");
@@ -1348,9 +1366,12 @@ pub fn shadows(m: &Manifest, api: &crate::codegen::PortApi) -> Vec<(String, Stri
                  \x20   private static final String MODE = System.getProperty(\"rust-anything.mode\", \"shadow\");\n\
                  \x20   public static final AtomicLong CALLS = new AtomicLong();\n    public static final AtomicLong MISMATCHES = new AtomicLong();\n\n\
                  \x20   private static void compare(String name, Object expected, Object actual) {{\n        CALLS.incrementAndGet();\n\
-                 \x20       if (actual instanceof Throwable || !rustanything.RustAnythingJson.write(expected).equals(rustanything.RustAnythingJson.write(actual))) {{\n\
-                 \x20           if (MISMATCHES.incrementAndGet() <= 10) {{\n                System.err.println(\"[rust-anything] mismatch in \" + name + \": expected \" + expected + \", got \" + actual);\n            }}\n        }}\n    }}\n\n{}}}\n",
-                methods.join("\n")
+                 \x20       boolean differ;\n        if (expected instanceof Throwable || actual instanceof Throwable) {{\n\
+                 \x20           differ = !(expected instanceof Throwable && actual instanceof Throwable\n\
+                 \x20               && expected.getClass().getName().equals(actual.getClass().getName()){same_message});\n        }} else {{\n\
+                 \x20           differ = !rustanything.RustAnythingJson.write(expected).equals(rustanything.RustAnythingJson.write(actual));\n\
+                 \x20       }}\n        if (differ) {{\n            if (MISMATCHES.incrementAndGet() <= 10) {{\n                System.err.println(\"[rust-anything] mismatch in \" + name + \": expected \" + expected + \", got \" + actual);\n            }}\n        }}\n    }}\n\n{}}}\n",
+                methods.join("\n"),
             );
             (path, out)
         })
@@ -2862,5 +2883,93 @@ public class Ping {
         assert!(!rs.contains("run(|| port::pong())"), "{rs}");
         assert!(rs.contains("match run(|| Ok(port::pure_pong()))"), "{rs}");
         assert!(rs.contains("match run(|| port::echo(arg0))"), "{rs}");
+    }
+
+    #[test]
+    fn shadows_catch_original_exceptions_and_compare_messages() {
+        let src = r#"package acme;
+import java.util.*;
+public class Parser {
+    public static int parseInt(String s) { return Integer.parseInt(s); }
+    public static void validate(String s) { if (s.isEmpty()) throw new IllegalArgumentException("empty"); }
+    public static void appendUpper(List<String> out, String s) { out.add(s.toUpperCase()); }
+}
+"#;
+        let mut exports = crate::lang::java::exports("acme/Parser.java", src);
+        exports[2].mutates.push("out".into());
+        let manifest = Manifest {
+            schema: String::new(),
+            root: std::path::PathBuf::new(),
+            root_written: None,
+            unit: "acme/Parser.java".into(),
+            language: crate::lang::Lang::Java,
+            kind: crate::bridge::Kind::Ffi,
+            crate_name: "parser-rs".into(),
+            exports,
+            classes: vec![],
+            js_only: vec![],
+            batches: vec![],
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            end_state: None,
+        };
+        let mut api = crate::codegen::parse_port(
+            "pub fn parse_int(s: String) -> Result<i64, String> { Ok(0) }\n\
+             pub fn validate(s: String) -> Result<(), String> { Ok(()) }\n\
+             pub fn append_upper(out: &mut Vec<String>, s: String) -> Result<(), String> { Ok(()) }\n",
+        );
+        crate::bridge::match_export_names(&manifest, &mut api);
+        let (_, shadow) = shadows(&manifest, &api).into_iter().next().unwrap();
+
+        // All three shadow forms (value-returning, void, effects) must catch the original's exception,
+        // still invoke and compare the Rust port, and rethrow the original exception.
+        assert_eq!(
+            shadow.matches("RuntimeException raOrigErr = null;").count(),
+            3,
+            "{shadow}"
+        );
+        assert_eq!(
+            shadow
+                .matches("if (raOrigErr != null) {\n            throw raOrigErr;\n        }")
+                .count(),
+            3,
+            "{shadow}"
+        );
+        assert!(
+            !shadow.contains("if (actual instanceof Throwable ||"),
+            "{shadow}"
+        );
+        assert!(
+            shadow.contains("if (expected instanceof Throwable || actual instanceof Throwable)"),
+            "{shadow}"
+        );
+        assert!(
+            shadow.contains(
+                "rustanything.RustAnythingError.from(String.valueOf(raFx.get(\"error\")))"
+            ),
+            "{shadow}"
+        );
+        let same_class = "&& expected.getClass().getName().equals(actual.getClass().getName())";
+        assert!(shadow.contains(&format!("{same_class});")), "{shadow}");
+        assert!(!shadow.contains("getMessage()"), "{shadow}");
+
+        let manifest = Manifest {
+            messages: true,
+            ..manifest
+        };
+        let (_, shadow) = shadows(&manifest, &api).into_iter().next().unwrap();
+        assert!(
+            shadow.contains(&format!(
+                "{same_class}\n                && java.util.Objects.equals("
+            )),
+            "{shadow}"
+        );
+        assert!(
+            shadow
+                .contains("java.util.Objects.toString(((Throwable) actual).getMessage(), \"\")));"),
+            "{shadow}"
+        );
     }
 }
