@@ -1101,6 +1101,84 @@ pub struct VerifyOptions {
     pub runtime: bool,
 }
 
+/// Every top-level field a recorder writes on a line of `cases.jsonl`, in any language and any
+/// version: a function case (`fn`, `args`, `kwargs`), a class scenario (`class`, `ctor`, `calls`,
+/// `results`, `state`), the outcome (`ok`, `error`, `error_type`, Go's `panic`, `sentinel` and
+/// `missing`) and what the call did besides (`post`, `args_after`, `kwargs_after`, `stdout`,
+/// `stdout_empty`, and `output` from PHP, C# and PowerShell).
+pub const CASE_FIELDS: [&str; 20] = [
+    "fn",
+    "args",
+    "kwargs",
+    "class",
+    "ctor",
+    "calls",
+    "results",
+    "state",
+    "ok",
+    "error",
+    "error_type",
+    "post",
+    "args_after",
+    "kwargs_after",
+    "stdout",
+    "stdout_empty",
+    "output",
+    "panic",
+    "sentinel",
+    "missing",
+];
+
+/// The fields of one step in a class scenario's `results`.
+pub const STEP_FIELDS: [&str; 3] = ["ok", "error", "error_type"];
+
+/// The first field of a recorded case that no recorder writes, as `` `name` `` or
+/// `` `results[2].name` ``: a misspelled field is never compared, so the case would check less than
+/// it says.
+pub fn unknown_case_field(case: &Value) -> Option<String> {
+    let fields = case.as_object()?;
+    if let Some(k) = fields.keys().find(|k| !CASE_FIELDS.contains(&k.as_str())) {
+        return Some(format!("`{k}`"));
+    }
+    for (n, step) in case["results"].as_array().into_iter().flatten().enumerate() {
+        if let Some(k) = step
+            .as_object()
+            .and_then(|o| o.keys().find(|k| !STEP_FIELDS.contains(&k.as_str())))
+        {
+            return Some(format!("`results[{n}].{k}`"));
+        }
+    }
+    None
+}
+
+/// What to say about a case field no recorder writes, after where it is.
+pub fn unknown_field_message(field: &str) -> String {
+    format!(
+        "unknown field {field}: no recorder writes it, so it is never compared (a typo, or a \
+         recording from a newer rust-anything: update it)"
+    )
+}
+
+/// The lines of `cases.jsonl` that hold a field no recorder writes, at most `limit` of them.
+fn unknown_fields(text: &str, limit: usize) -> Vec<String> {
+    text.lines()
+        .enumerate()
+        .filter(|(_, l)| !l.trim().is_empty())
+        .filter_map(|(i, l)| {
+            let case = crate::harness::parse_deep(l).ok()?;
+            unknown_case_field(&case).map(|field| {
+                format!(
+                    "{} line {}: {}",
+                    crate::harness::CASES,
+                    i + 1,
+                    unknown_field_message(&field)
+                )
+            })
+        })
+        .take(limit)
+        .collect()
+}
+
 /// Marks a recording made before `recorded-from.json` kept fingerprints: `"legacy_recording":
 /// true` in `rust-anything.json`. The recording is then used as it is and every verdict says so.
 fn legacy_marked(crate_dir: &Path) -> bool {
@@ -1148,6 +1226,7 @@ pub fn verify(crate_dir: &Path, m: &Manifest, opts: VerifyOptions) -> Verificati
     };
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     v.cases = lines.len();
+    v.problems.extend(unknown_fields(&text, 3));
     let dir = crate::app::cli_path(crate_dir);
     let legacy = legacy_marked(crate_dir);
     let saved: Option<Value> = std::fs::read_to_string(crate_dir.join(RECORDED_FROM))
@@ -1378,6 +1457,9 @@ pub struct Loosening {
     pub unchecked_messages: usize,
     /// Entries in `known-diffs.jsonl`.
     pub known_diffs: usize,
+    /// Entries in `known-failures.txt`: cases the port is allowed to fail for now.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub known_failures: usize,
     /// Generated inputs `record` could not record (`recorded-from.json`): nothing compared them.
     pub dropped: usize,
 }
@@ -1402,6 +1484,7 @@ impl Loosening {
                 0
             },
             known_diffs: known_diffs(crate_dir).map_or(0, |e| e.len()),
+            known_failures: crate::known_failures::read(crate_dir).map_or(0, |e| e.len()),
             dropped: std::fs::read_to_string(crate_dir.join(RECORDED_FROM))
                 .ok()
                 .and_then(|t| serde_json::from_str::<Value>(&t).ok())
@@ -1414,6 +1497,7 @@ impl Loosening {
         self.float_tolerance.is_none()
             && !self.ignore_key_order
             && self.known_diffs == 0
+            && self.known_failures == 0
             && self.dropped == 0
     }
 
@@ -1435,6 +1519,13 @@ impl Loosening {
                 crate::report::count(self.known_diffs, "known difference")
             ));
         }
+        if self.known_failures > 0 {
+            parts.push(format!(
+                "{} in {}",
+                crate::report::count(self.known_failures, "known failure"),
+                crate::known_failures::FILE
+            ));
+        }
         if self.dropped > 0 {
             parts.push(format!(
                 "{} left out of the recording",
@@ -1454,6 +1545,10 @@ impl Loosening {
             )
         })
     }
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// Recorded cases that end in an error, a class scenario counting once when any step threw.
@@ -1723,6 +1818,54 @@ pub fn listed(entry: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_field_a_recorder_writes_is_known_and_a_misspelled_one_is_named() {
+        for line in [
+            json!({"fn": "f", "args": [1], "ok": 1}),
+            json!({"fn": "f", "args": [1], "error": "e", "error_type": "TypeError", "post": true, "args_after": [2], "stdout": "x"}),
+            json!({"fn": "f", "args": [], "kwargs": {"k": 1}, "ok": null, "post": true, "kwargs_after": {"k": 2}, "stdout_empty": true}),
+            json!({"fn": "f", "args": [], "ok": 1, "output": "x", "post": true}),
+            json!({"fn": "f", "args": [], "panic": "boom", "sentinel": "io.EOF", "missing": true}),
+            json!({"class": "C", "ctor": [], "calls": [{"method": "m", "args": [], "anything": 1}], "results": [{"ok": true}, {"error": "e", "error_type": "E"}], "state": {"x": 1}}),
+        ] {
+            assert_eq!(unknown_case_field(&line), None, "{line}");
+        }
+        assert_eq!(
+            unknown_case_field(&json!({"fn": "f", "args": [], "ok": 1, "args_afer": [1]}))
+                .as_deref(),
+            Some("`args_afer`")
+        );
+        assert_eq!(
+            unknown_case_field(&json!({"class": "C", "ctor": [], "calls": [], "results": [{"ok": 1}, {"eror": "e"}]})).as_deref(),
+            Some("`results[1].eror`")
+        );
+    }
+
+    #[test]
+    fn the_manifest_refuses_a_misspelled_setting_and_keeps_the_legacy_mark() {
+        let dir = std::path::Path::new(".");
+        let base = json!({
+            "schema": crate::bridge::SCHEMA,
+            "root": ".",
+            "unit": "a.ts",
+            "kind": "napi",
+            "crate_name": "a-rs",
+            "exports": [],
+        });
+        Manifest::parse(&base.to_string(), dir).unwrap();
+        let mut legacy = base.clone();
+        legacy["legacy_recording"] = json!(true);
+        Manifest::parse(&legacy.to_string(), dir).unwrap();
+        let mut typo = base.clone();
+        typo["mesages"] = json!(true);
+        let err = format!("{:#}", Manifest::parse(&typo.to_string(), dir).unwrap_err());
+        assert!(
+            err.contains("unknown field `mesages`") && err.contains(crate::bridge::MANIFEST),
+            "{err}"
+        );
+        assert!(err.contains("newer rust-anything"), "{err}");
+    }
 
     #[test]
     fn the_diff_line_says_difference_for_one_accepted_case() {
@@ -2103,6 +2246,25 @@ mod tests {
 #[cfg(test)]
 mod verify_tests {
     use super::*;
+
+    #[test]
+    fn verify_names_the_line_with_an_unknown_field() {
+        let (dir, m) = recorded("verify-unknown-field");
+        std::fs::write(
+            dir.join(crate::harness::CASES),
+            "{\"fn\":\"f\",\"args\":[1],\"ok\":1}\n\n{\"fn\":\"f\",\"args\":[2],\"okk\":2}\n",
+        )
+        .unwrap();
+        let v = verify(&dir, &m, VerifyOptions::default());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            v.problems
+                .iter()
+                .any(|p| p.starts_with("cases.jsonl line 3: unknown field `okk`")),
+            "{:?}",
+            v.problems
+        );
+    }
 
     #[test]
     fn inputs_left_out_of_the_recording_are_named_on_the_comparison_line() {

@@ -26,6 +26,7 @@ pub const CASE: &str = "RUST_ANYTHING_CASE";
 pub const HELPER: &str = "src/port/pinned.rs";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Pin {
     /// Milliseconds since the Unix epoch that every clock read returns.
     pub now_ms: i64,

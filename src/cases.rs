@@ -1,6 +1,7 @@
 //! `cases`: what a recording holds, per function. Count, how many threw, the kinds of value each
 //! parameter took and the kinds of result, so nobody has to script over `cases.jsonl` to see
 //! what the generator drew or which markers (`$utf16`, `$bigint`, `$date`) the recording uses.
+//! A line with a field no recorder writes is refused with its line number.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -169,6 +170,13 @@ fn scan(bytes: &[u8]) -> Result<(Vec<FunctionStats>, usize, bool)> {
             }
             Err(e) => return Err(e).with_context(|| format!("{CASES} line {}", i + 1)),
         };
+        if let Some(field) = crate::recording::unknown_case_field(&case) {
+            bail!(
+                "{CASES} line {}: {}",
+                i + 1,
+                crate::recording::unknown_field_message(&field)
+            );
+        }
         recorded += 1;
         if let Some(name) = case["fn"].as_str() {
             let s = by_name.entry(name.to_string()).or_default();
@@ -412,6 +420,21 @@ mod tests {
             functions: all,
         };
         assert!(text(&s).starts_with("c: 4 cases\nskipped a torn last line\n"));
+    }
+
+    #[test]
+    fn a_line_with_a_field_no_recorder_writes_is_refused_with_its_line() {
+        let err = format!(
+            "{:#}",
+            stats(
+                "{\"fn\":\"f\",\"args\":[],\"ok\":1}\n{\"fn\":\"f\",\"args\":[],\"eror\":\"e\"}\n"
+            )
+            .unwrap_err()
+        );
+        assert!(
+            err.starts_with("cases.jsonl line 2: unknown field `eror`"),
+            "{err}"
+        );
     }
 
     #[test]

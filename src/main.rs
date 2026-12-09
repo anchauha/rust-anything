@@ -281,6 +281,13 @@ enum Cmd {
         /// values or arguments; safe to paste into an issue or hand to another agent.
         #[arg(long)]
         redact: bool,
+        /// List every case that fails now in known-failures.txt, replacing it, so `diff` and
+        /// `gate` count those as known failures while the port is under way.
+        #[arg(long, conflicts_with = "prune_known_failures")]
+        write_known_failures: bool,
+        /// Delete the entries of known-failures.txt that no longer fail.
+        #[arg(long)]
+        prune_known_failures: bool,
         /// Print the machine-readable report as JSON.
         #[arg(long)]
         json: bool,
@@ -553,6 +560,18 @@ enum Cmd {
         /// `record` could not record this many generated cases, and you have looked at them.
         #[arg(long, value_name = "N")]
         accept_dropped: Option<u64>,
+        /// Number of entries added to known-failures.txt since the last passing gate. Without
+        /// it, those fail the gate: a case that starts failing is a regression.
+        #[arg(long, value_name = "N")]
+        accept_known_failures: Option<usize>,
+        /// The tests baseline (.rust-anything/tests.json) is gone although the last gate here
+        /// passed, for this reason, which goes into the verdict and the audit log.
+        #[arg(long, value_name = "REASON")]
+        accept_missing_baseline: Option<String>,
+        /// Print the passing, known-failing and failing counts of the last gate runs
+        /// (.rust-anything/progress.jsonl) instead of running the gate.
+        #[arg(long, conflicts_with = "json_events")]
+        history: bool,
     },
     /// Check the checking: plant deliberately wrong ports (and tamper with the recording) against
     /// a tiny built-in original in a scratch folder, and require `diff` or `gate` to refuse
@@ -1908,6 +1927,8 @@ fn run() -> Result<ExitCode> {
             float_tolerance,
             allow_large_tolerance,
             redact,
+            write_known_failures,
+            prune_known_failures,
             json,
             node_args,
         } => {
@@ -1925,15 +1946,32 @@ fn run() -> Result<ExitCode> {
                 node_args: &node_args,
                 float_tolerance,
             };
-            let mut d = match profile {
+            let update = if write_known_failures {
+                rust_anything::known_failures::Update::Write
+            } else if prune_known_failures {
+                rust_anything::known_failures::Update::Prune
+            } else {
+                rust_anything::known_failures::Update::Read
+            };
+            let (mut d, known, updated) = match profile {
                 Profile::Host => {
                     if device.is_some() || jni_libs.is_some() {
                         anyhow::bail!("`--device` and `--jni-libs` need `--profile android`");
                     }
-                    harness::diff(&opts)?
+                    let (d, p, said) = rust_anything::known_failures::diff_updating(&opts, update)?;
+                    (d, Some(p), said)
                 }
                 Profile::Android => {
-                    harness::diff_android(&opts, device.as_deref(), jni_libs.as_deref())?
+                    if update != rust_anything::known_failures::Update::Read {
+                        anyhow::bail!(
+                            "`--write-known-failures` and `--prune-known-failures` need `--profile host`"
+                        );
+                    }
+                    (
+                        harness::diff_android(&opts, device.as_deref(), jni_libs.as_deref())?,
+                        None,
+                        None,
+                    )
                 }
             };
             if redact {
@@ -1970,6 +2008,12 @@ fn run() -> Result<ExitCode> {
                 let mut report = serde_json::to_value(&d)?;
                 report["comparison"] = serde_json::to_value(&loosening)?;
                 report["recording"] = serde_json::to_value(&verified)?;
+                if let Some(p) = &known {
+                    report["progress"] = serde_json::to_value(p)?;
+                }
+                if let Some(said) = &updated {
+                    report["known_failures_updated"] = said.clone().into();
+                }
                 say!("{}", serde_json::to_string_pretty(&report)?);
             } else {
                 say!("{}", loosening.line());
@@ -1992,6 +2036,15 @@ fn run() -> Result<ExitCode> {
                     );
                 } else {
                     say!("{}/{} cases match", d.passed, d.total);
+                }
+                if let Some(said) = &updated {
+                    say!("{said}");
+                }
+                if let Some(p) = known.as_ref().filter(|p| p.listed > 0) {
+                    say!("Progress: {}", p.line());
+                    for line in p.fixed_lines() {
+                        say!("{line}");
+                    }
                 }
                 for b in &d.batches {
                     say!("{}", rust_anything::batch_check::diff_line(b));
@@ -2032,7 +2085,12 @@ fn run() -> Result<ExitCode> {
                         );
                     } else {
                         say!(
-                            "- {}({}): expected {}, got {}",
+                            "- {}{}({}): expected {}, got {}",
+                            if m["known_failure"] == true {
+                                "(known failure) "
+                            } else {
+                                ""
+                            },
                             m["fn"].as_str().unwrap_or_default(),
                             m["args"]
                                 .as_array()
@@ -2573,7 +2631,20 @@ fn run() -> Result<ExitCode> {
             accept_known_diffs,
             accept_smaller_recording,
             accept_dropped,
+            accept_known_failures,
+            accept_missing_baseline,
+            history,
         } => {
+            if history {
+                rust_anything::bridge::Manifest::load(&crate_dir)?;
+                let h = rust_anything::known_failures::history_report(&crate_dir);
+                if json {
+                    say!("{}", serde_json::to_string_pretty(&h)?);
+                } else {
+                    say_raw!("{}", rust_anything::known_failures::history_text(&h));
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
             gate::set_events(json_events);
             let outcome = gate::gate_with(
                 &crate_dir,
@@ -2584,6 +2655,8 @@ fn run() -> Result<ExitCode> {
                     accept_dropped,
                     held_out_cases,
                     held_out_seed,
+                    accept_known_failures,
+                    accept_missing_baseline,
                 },
             )?;
             if json_events {

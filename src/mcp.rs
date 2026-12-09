@@ -1099,6 +1099,8 @@ fn tool_schemas() -> Value {
                 "float_tolerance": { "type": "number", "description": "Floats match within this tolerance for this run (the one saved by record otherwise). Above 1e-6 needs allow_large_tolerance." },
                 "allow_large_tolerance": { "type": "boolean", "description": "Allow a float_tolerance above 1e-6." },
                 "redact": { "type": "boolean", "description": "Mismatches as shapes only: where they differ, types, lengths and hashes, never values or arguments; safe to paste into an issue or hand to another agent." },
+                "write_known_failures": { "type": "boolean", "description": "List every case that fails now in known-failures.txt, replacing it, so diff and gate count those as known failures (`progress.known_failing`) while the port is under way." },
+                "prune_known_failures": { "type": "boolean", "description": "Delete the entries of known-failures.txt that no longer fail." },
             }, "required": ["crate"] },
         },
         {
@@ -1226,7 +1228,7 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "gate",
-            "description": "Definition of done: fmt, clippy -D warnings, cargo test, unsafe with SAFETY comments only, no unimplemented functions, build, API present, recorded behavior matches, held-out inputs (fresh ones from a new seed, recorded ones with one change, and each TS/JS or Python class explored again with values drawn from the seed) match the original (TypeScript/JavaScript napi and Python PyO3 ports; other languages skip the check with a note, and `held_out_cases: 0` turns it off), no recorded values hard-coded in the port, the port neither runs the original, starts any other program nor reads the recording, no tests or assertions removed since the last passing gate, and a recording that is the one `record` wrote (fingerprint present, original unchanged, no case edited, removed, dropped or missing for an export). `comparison` and `notes` say what the verdict leaned on (float tolerance, key order, known differences, accept_* flags, escape-hatch comments). A failed gate sets isError and `verdict: \"fail\"`.",
+            "description": "Definition of done: fmt, clippy -D warnings, cargo test, unsafe with SAFETY comments only, no unimplemented functions, build, API present, recorded behavior matches, held-out inputs (fresh ones from a new seed, recorded ones with one change, and each TS/JS or Python class explored again with values drawn from the seed) match the original (TypeScript/JavaScript napi and Python PyO3 ports; other languages skip the check with a note, and `held_out_cases: 0` turns it off), no recorded values hard-coded in the port, the port neither runs the original, starts any other program nor reads the recording, no tests or assertions removed since the last passing gate, and a recording that is the one `record` wrote (fingerprint present, original unchanged, no case edited, removed, dropped or missing for an export). `comparison` and `notes` say what the verdict leaned on (float tolerance, key order, known differences, known failures, accept_* flags, escape-hatch comments). `progress` counts passing, known-failing (listed in known-failures.txt) and failing cases; a listed case that no longer fails fails the gate with the line to delete. A failed gate sets isError and `verdict: \"fail\"`.",
             "inputSchema": { "type": "object", "properties": {
                 "crate": crate_dir,
                 "node_args": { "type": "array", "items": { "type": "string" }, "description": "Extra arguments for node, e.g. [\"--import=tsx\"]." },
@@ -1235,6 +1237,9 @@ fn tool_schemas() -> Value {
                 "accept_dropped": { "type": "integer", "description": "record could not record this many generated cases and you have looked at them." },
                 "held_out_cases": { "type": "integer", "minimum": 0, "description": "Fresh inputs per function (and as many perturbed recorded ones) the held-out check runs after behavior passes (default 50); 0 turns it off." },
                 "held_out_seed": { "type": "integer", "minimum": 0, "description": "Draw the held-out inputs from this seed to replay a failing run (the failure prints it); the clock otherwise, on every run." },
+                "accept_known_failures": { "type": "integer", "minimum": 0, "description": "Number of entries added to known-failures.txt since the last passing gate. Without it, those fail the gate: a case that starts failing is a regression." },
+                "accept_missing_baseline": { "type": "string", "description": "The tests baseline (.rust-anything/tests.json) is gone although the last gate here passed, for this reason, which goes into the verdict and the audit log." },
+                "history": { "type": "boolean", "description": "Return the passing, known-failing and failing counts of the last gate runs (.rust-anything/progress.jsonl) instead of running the gate." },
             }, "required": ["crate"] },
         },
         {
@@ -1882,14 +1887,37 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             // Before the harness, which would otherwise say "run record first" for a crate that is
             // not there: the CLI's `diff` loads the manifest first for exactly this reason, and
             // `bench`, `report` and `refresh` reach the same decision through their own load.
+            let update = match (
+                opt_bool(args, "write_known_failures")?.unwrap_or(false),
+                opt_bool(args, "prune_known_failures")?.unwrap_or(false),
+            ) {
+                (true, true) => {
+                    anyhow::bail!("`write_known_failures` and `prune_known_failures`: pick one")
+                }
+                (true, false) => crate::known_failures::Update::Write,
+                (false, true) => crate::known_failures::Update::Prune,
+                (false, false) => crate::known_failures::Update::Read,
+            };
+            if profile == Profile::Android && update != crate::known_failures::Update::Read {
+                anyhow::bail!(
+                    "`write_known_failures` and `prune_known_failures` need profile `host`"
+                );
+            }
             crate::bridge::Manifest::load(&crate_dir)?;
-            let mut d = match profile {
-                Profile::Host => harness::diff(&opts)?,
-                Profile::Android => harness::diff_android(
-                    &opts,
-                    device.as_deref(),
-                    jni_libs.as_deref().map(Path::new),
-                )?,
+            let (mut d, known, updated) = match profile {
+                Profile::Host => {
+                    let (d, p, said) = crate::known_failures::diff_updating(&opts, update)?;
+                    (d, Some(p), said)
+                }
+                Profile::Android => (
+                    harness::diff_android(
+                        &opts,
+                        device.as_deref(),
+                        jni_libs.as_deref().map(Path::new),
+                    )?,
+                    None,
+                    None,
+                ),
             };
             if redact {
                 crate::mismatch::redact_diff(&mut d);
@@ -1920,6 +1948,12 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 value["messages_line"] = json!(line);
             }
             value["recording"] = serde_json::to_value(&verified)?;
+            if let Some(p) = &known {
+                value["progress"] = serde_json::to_value(p)?;
+            }
+            if let Some(said) = updated {
+                value["known_failures_updated"] = json!(said);
+            }
             value
         }
         "bench" => {
@@ -2144,6 +2178,11 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 progress: None,
             })?)?
         }
+        "gate" if opt_bool(args, "history")?.unwrap_or(false) => {
+            let crate_dir = path("crate")?;
+            bridge::Manifest::load(&crate_dir)?;
+            serde_json::to_value(crate::known_failures::history_report(&crate_dir))?
+        }
         "gate" => serde_json::to_value(gate::gate_with(
             Path::new(&path("crate")?),
             &strings("node_args")?,
@@ -2154,6 +2193,8 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 accept_dropped: opt_u64(args, "accept_dropped")?,
                 held_out_cases: opt_usize(args, "held_out_cases")?.unwrap_or(gate::HELD_OUT_CASES),
                 held_out_seed: opt_u64(args, "held_out_seed")?,
+                accept_known_failures: opt_usize(args, "accept_known_failures")?,
+                accept_missing_baseline: opt_string(args, "accept_missing_baseline")?,
             },
         )?)?,
         "app_record" => {
