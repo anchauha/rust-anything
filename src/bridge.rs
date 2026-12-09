@@ -1375,10 +1375,11 @@ fn is_string_literal(ts: &str) -> bool {
             || (ts.starts_with('`') && ts.ends_with('`')))
 }
 
-/// `3`, `-1`: a whole-number literal type, as a Python `Literal[3]` gives.
+/// `3`, `-1`: a whole-number literal type, as a Python `Literal[3]` gives. Only below 2^53, the
+/// numbers `record` can write exactly.
 fn is_int_literal(ts: &str) -> bool {
     let digits = ts.trim().strip_prefix('-').unwrap_or(ts.trim());
-    (1..=18).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
+    digits.bytes().all(|b| b.is_ascii_digit()) && digits.parse::<u64>().is_ok_and(|n| n < 1 << 53)
 }
 
 fn balanced(ts: &str) -> bool {
@@ -4511,6 +4512,12 @@ mod tests {
         assert_eq!(RType::from_ts("true | false").rust(), "bool");
         assert_eq!(RType::from_ts("1 | 'a'").rust(), "serde_json::Value");
         assert_eq!(RType::from_ts("1.5 | 2").rust(), "serde_json::Value");
+        assert_eq!(RType::from_ts("(3 | 4)[]").rust(), "Vec<i64>");
+        assert_eq!(RType::from_ts("9007199254740991").rust(), "i64");
+        assert_eq!(
+            RType::from_ts("9007199254740992").rust(),
+            "serde_json::Value"
+        );
         assert_eq!(RType::from_ts("`user-${number}`").rust(), "String");
         assert_eq!(RType::from_ts("`a` | `b`").rust(), "String");
         assert_eq!(RType::from_ts("Promise<boolean>").rust(), "bool");

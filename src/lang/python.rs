@@ -2250,6 +2250,7 @@ mod tests {
         assert_eq!(to_ts_type("Literal['a', \"b\"]"), "'a' | 'b'");
         assert_eq!(to_ts_type("Literal[1, 2, -3]"), "1 | 2 | -3");
         assert_eq!(to_ts_type("Literal[True, False]"), "true | false");
+        assert_eq!(to_ts_type("list[Literal[3, 4]]"), "(3 | 4)[]");
         assert_eq!(to_ts_type("Annotated[int, \"items per page\"]"), "int");
         assert_eq!(
             to_ts_type("typing.Annotated[list[str], Field(min_length=1)]"),

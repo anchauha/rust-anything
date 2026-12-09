@@ -3493,16 +3493,24 @@ fn built_in_class(s: &Shape, types: &[LocalType], depth: usize) -> bool {
 }
 
 /// A union of literals of one kind (`'kb' | 'mb'`, `1 | 2 | 3`, `true`), maybe with `undefined`
-/// or `null`: the values to draw from.
+/// or `null`, or an array of one: the values to draw from.
 fn literal_union(ts_type: &str) -> Option<Shape> {
     let s = shape::parse(ts_type);
+    let items = match &s {
+        Shape::Array(item) => item.as_ref(),
+        _ => &s,
+    };
+    literals_of_one_kind(items).then_some(s)
+}
+
+fn literals_of_one_kind(s: &Shape) -> bool {
     let kind = |i: &Shape| match i {
         Shape::LitStr(_) => Some(0),
         Shape::LitNum(_) => Some(1),
         Shape::LitBool(_) => Some(2),
         _ => None,
     };
-    let fits = match &s {
+    match s {
         Shape::LitStr(_) | Shape::LitNum(_) | Shape::LitBool(_) => true,
         Shape::Union(items) => {
             let kinds: Vec<_> = items.iter().filter_map(kind).collect();
@@ -3513,8 +3521,7 @@ fn literal_union(ts_type: &str) -> Option<Shape> {
                     .all(|i| kind(i).is_some() || matches!(i, Shape::Undefined | Shape::Null))
         }
         _ => false,
-    };
-    fits.then_some(s)
+    }
 }
 
 /// Class scenarios: construct, then call a random sequence of methods.
@@ -6068,6 +6075,16 @@ assert(enc(o).count === 1 && reads === 4, 'answers still read getters')
         assert!(!cases.iter().any(|a| a[0].is_f64()), "{cases:?}");
         let cases = generate(&f(&[("flag", "true")]), 30, &[]);
         assert!(cases.contains(&json!([true])));
+        let cases = generate(&f(&[("levels", "(3 | 4)[]")]), 30, &[]);
+        let items: Vec<&Value> = cases
+            .iter()
+            .filter_map(|a| a[0].as_array())
+            .flatten()
+            .collect();
+        assert!(
+            items.contains(&&json!(3)) && items.contains(&&json!(4)),
+            "{cases:?}"
+        );
     }
 
     #[test]
