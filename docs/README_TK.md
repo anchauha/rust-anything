@@ -129,6 +129,8 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **Näme taýyn hasaplanýar.** Siziň testleriňiz däl-de, özüni alyp barşy. `record` asyl programmany döredilen we berlen girişler bilen işledýär we her çagyryşyň näme gaýtarýandygyny, näme zyňýandygyny we näme çap edýändigini saklaýar. Port `gate` geçende taýyn bolýar: ýazga alnan her ýagdaý gabat gelýär (ýalňyşlyk görnüşleri hem), şeýle hem fmt, clippy, `cargo test`, `unsafe` barlagy, stub barlagy we porta goýlan ýazga alnan jogaplaryň barlagy hem geçýär. Ýalňyşlyk habarlary deslapky ýagdaýda hasaba alynmaýar. `record --messages` olary soňky her `diff` we `gate`-de deňeşdirýär. Go we Swift habarlary `--messages` bilen hem, onsuz hem deňeşdirýär, Swift trap-lary muňa girmeýär. Öz testleriňiz hem işleýär.
 
+**Bu subutnama däl.** Rust Anything port-yň işleden ýagdaýlarynda asyl programma bilen gabat gelýändigini barlaýar. [Anneal](https://github.com/google/anneal) bolsa Rust koduny spesifikasiýa garşy subut edýär, meselem `unsafe` kodunda kesgitlenmedik häsiýetiň ýokdugyny. `unsafe` saklaýan port ikisinden hem peýdalanyp biler: Anneal gurnalan bolsa, `gate` ony işledýär we `anneal` setirini çap edýär.
+
 **Testleriňiz ýagdaýlara öwrülýär.** `record --from-tests -- npx jest` (ýa-da `pytest`) asyl programmanyň öz test toplumyny işledýär we onuň birlige edýän her çagyryşyny ýazga alýar. `--pin-clock` iki tarapda hem sagady we tötänleýin sanlary berkidýär, şonuň üçin senä bagly kod hem gabat gelip biler.
 
 <p align="center">

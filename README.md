@@ -104,6 +104,8 @@ Rust is not automatically faster. A small function called across a bridge one ca
 
 **What counts as done.** Behavior, not your tests. `record` runs the original on generated and given inputs and saves what each call returns, throws and prints. A port is done when `gate` passes: every recorded case matches (including error types), and fmt, clippy, `cargo test`, the `unsafe` check, the stub check and the check for recorded answers pasted into the port all pass. Error messages are ignored by default. `record --messages` compares them in every later `diff` and `gate`. Go and Swift compare messages with or without `--messages`, except for Swift traps. Your own tests run too.
 
+**Not a proof.** Rust Anything checks that a port matches the original program on the cases it ran. [Anneal](https://github.com/google/anneal) proves Rust code against a spec, such as `unsafe` code being free of undefined behavior. A port that keeps `unsafe` can have both: when Anneal is installed, `gate` runs it and prints an `anneal` line.
+
 **Your tests become cases.** `record --from-tests -- npx jest` (or `pytest`) runs the original's own suite and records the calls it makes to the unit. `--pin-clock` fixes the clock and random numbers on both sides (TS/JS with the napi bridge, and Python), so date-dependent code can match. Calls whose arguments include a function, a symbol, a cycle or an Error are left out of what `--from-tests` records.
 
 <p align="center">

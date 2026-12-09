@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `gate` runs [Anneal](https://github.com/google/anneal) on a crate that keeps `unsafe` (#2000).
+  When `cargo anneal` is installed, the machine is x86-64 Linux and the crate has
+  `anneal/request.json` with its spec and proof, an `anneal` line after `unsafe` says `verified`,
+  `not supported for this code`, `failed` with the first errors, or `could not run`, and the
+  receipt is kept in `.rust-anything/anneal-receipt.json`. Anneal is alpha, so the line is a
+  warning unless `gate-settings.json` sets `"anneal": "require"`; `"anneal": "off"` hides it.
+  Without Anneal, gate notes that it exists. `RUST_ANYTHING_ANNEAL` names another program to run.
+  The README and the FAQ say how the two differ: Anneal proves Rust code against a spec, Rust
+  Anything checks that a port matches the original program.
 - New crate `crates/js-compat`: the JS semantics a TS port needs, gathered from the Maskito port
   with their tests. `jsre`, a regex engine that matches V8 (0 differences on 657,180 generated
   cases), and `regexp`, a cached `RegExp` object over it; `string` (UTF-16 `String.prototype`,

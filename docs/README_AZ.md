@@ -129,6 +129,8 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **Nə hazır sayılır.** Testləriniz yox, davranış. `record` orijinalı yaradılmış və verilmiş girişlərlə işə salır və hər çağırışın qaytardığını, atdığını və çap etdiyini saxlayır. Port `gate` keçəndə hazırdır: qeydə alınmış hər hal uyğun gəlir (xəta tipləri daxil), fmt, clippy, `cargo test`, `unsafe` yoxlaması, stub yoxlaması və porta yapışdırılmış qeydə alınmış cavabların yoxlaması da keçir. Xəta mesajları defolt olaraq nəzərə alınmır. `record --messages` onları sonrakı hər `diff` və `gate`-də müqayisə edir. Go və Swift, Swift trap-ları istisna olmaqla, mesajları `--messages` ilə də, onsuz da müqayisə edir. Öz testləriniz də işləyir.
 
+**Sübut deyil.** Rust Anything port-un işlətdiyi hallarda orijinal proqramla eyni olduğunu yoxlayır. [Anneal](https://github.com/google/anneal) isə Rust kodunu spesifikasiyaya qarşı sübut edir, məsələn `unsafe` kodunda qeyri-müəyyən davranış olmadığını. `unsafe` saxlayan port hər ikisindən istifadə edə bilər: Anneal quraşdırılanda `gate` onu işə salır və `anneal` sətri çap edir.
+
 **Testləriniz hallara çevrilir.** `record --from-tests -- npx jest` (və ya `pytest`) orijinalın öz test dəstini işə salır və onun vahidə etdiyi hər çağırışı qeydə alır. `--pin-clock` hər iki tərəfdə saatı və təsadüfi ədədləri sabitləyir ki, tarixdən asılı kod da uyğun gələ bilsin.
 
 <p align="center">

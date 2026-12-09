@@ -129,6 +129,8 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **무엇이 완료인가.** 여러분의 테스트가 아니라 동작입니다. `record`는 생성된 입력과 주어진 입력으로 원본을 실행하고, 각 호출이 반환하고 던지고 출력하는 것을 저장합니다. `gate`가 통과하면 포팅이 완료됩니다: 기록된 모든 케이스가 일치하고(오류 타입 포함), fmt, clippy, `cargo test`, `unsafe` 검사, 스텁 검사, 기록된 답을 포팅 코드에 붙여 넣었는지 보는 검사가 모두 통과해야 합니다. 오류 메시지는 기본적으로 무시됩니다. `record --messages`를 쓰면 이후 모든 `diff`와 `gate`에서 메시지를 비교합니다. Go와 Swift는 `--messages` 여부와 관계없이 메시지를 비교하며, Swift 트랩만 예외입니다. 여러분의 테스트도 함께 실행됩니다.
 
+**증명은 아닙니다.** Rust Anything은 실행한 케이스에서 port가 원본 프로그램과 일치하는지 확인합니다. [Anneal](https://github.com/google/anneal)는 Rust 코드를 명세에 대해 증명합니다. 예를 들어 `unsafe` 코드에 정의되지 않은 동작이 없다는 것입니다. `unsafe`를 유지하는 port는 둘 다 쓸 수 있습니다. Anneal이 설치되어 있으면 `gate`가 실행하고 `anneal` 줄을 출력합니다.
+
 **여러분의 테스트가 케이스가 됩니다.** `record --from-tests -- npx jest`(또는 `pytest`)는 원본 자체의 테스트 스위트를 실행하고, 그것이 유닛에 하는 모든 호출을 기록합니다. `--pin-clock`은 양쪽의 시계와 난수를 고정하므로, 날짜에 의존하는 코드도 일치할 수 있습니다.
 
 <p align="center">

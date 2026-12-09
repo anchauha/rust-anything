@@ -129,6 +129,8 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **O que conta como concluído.** O comportamento, não os seus testes. `record` executa o original com entradas geradas e fornecidas e guarda o que cada chamada devolve, lança e imprime. Uma migração está concluída quando `gate` passa: todos os casos gravados coincidem (incluindo os tipos de erro), e fmt, clippy, `cargo test`, a verificação de `unsafe`, a verificação de stubs e a verificação de respostas gravadas coladas na migração passam todas. As mensagens de erro são ignoradas por omissão. `record --messages` compara-as em cada `diff` e `gate` posteriores. Go e Swift comparam as mensagens com ou sem `--messages`, exceto nos traps do Swift. Os seus próprios testes também são executados.
 
+**Não é uma prova formal.** O Rust Anything verifica que um port corresponde ao programa original nos casos que executou. O [Anneal](https://github.com/google/anneal) prova código Rust contra uma especificação, por exemplo que código `unsafe` está livre de comportamento indefinido. Um port que mantém `unsafe` pode ter os dois: com o Anneal instalado, o `gate` o executa e mostra uma linha `anneal`.
+
 **Os seus testes tornam-se casos.** `record --from-tests -- npx jest` (ou `pytest`) executa a própria suíte do original e grava cada chamada que ela faz à unidade. `--pin-clock` fixa o relógio e os números aleatórios dos dois lados, para que o código que depende da data possa coincidir.
 
 <p align="center">

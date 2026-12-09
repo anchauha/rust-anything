@@ -131,6 +131,15 @@ or Assembly) are tracked in issues.
 lines with the original's and fails above 3x (plus 50 lines for imports and signatures): that usually means hand-writing what a crate already
 does, or handling cases one by one. `analyze` lists the crates to use.
 
+**Is the port formally verified? What about Anneal?** No, and they answer different questions.
+Rust Anything checks that a port matches the original program on recorded cases, held-out inputs
+and the checks of `gate`; it proves nothing for inputs it never ran.
+[Anneal](https://github.com/google/anneal) proves Rust code against a spec you write in Lean 4,
+for example that an `unsafe` block is free of undefined behavior. A port that keeps `unsafe` can
+have both: with Anneal installed (x86-64 Linux, alpha) and an `anneal/request.json` in the crate,
+`gate` runs it and prints an `anneal` line, a warning unless `gate-settings.json` sets
+`"anneal": "require"`. See [Gate](how-it-works.md#what-gate-refuses-to-count).
+
 **Doesn't porting piece by piece lock the Rust into the old app's design?** Only while both run
 side by side. The recordings check behavior at the app's edges (a CLI's output, a server's
 responses, a module's exported functions), not its internals. Mirror the old structure while

@@ -10,6 +10,7 @@ pub(crate) const MIN_RUST: &str = env!("CARGO_PKG_RUST_VERSION");
 pub mod analyze;
 pub mod android;
 pub mod android_device;
+pub mod anneal;
 pub mod app;
 pub mod app_shadow;
 pub mod audit;

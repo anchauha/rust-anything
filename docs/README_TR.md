@@ -129,6 +129,8 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **Ne zaman bitmiş sayılır.** Testleriniz değil, davranış. `record` orijinali üretilmiş ve verilmiş girdilerle çalıştırır ve her çağrının döndürdüğünü, fırlattığını ve yazdırdığını kaydeder. Bir port, `gate` geçtiğinde biter: kaydedilen her vaka eşleşir (hata türleri dahil); fmt, clippy, `cargo test`, `unsafe` kontrolü, stub kontrolü ve porta yapıştırılmış kayıtlı cevap kontrolü de geçer. Hata mesajları varsayılan olarak yok sayılır. `record --messages` onları sonraki her `diff` ve `gate` çalışmasında karşılaştırır. Go ve Swift, Swift trap'leri dışında, mesajları `--messages` olsa da olmasa da karşılaştırır. Kendi testleriniz de çalışır.
 
+**Bir ispat değil.** Rust Anything, bir port'un çalıştırdığı vakalarda orijinal programla aynı davrandığını kontrol eder. [Anneal](https://github.com/google/anneal) ise Rust kodunu bir spesifikasyona karşı ispatlar, örneğin `unsafe` kodunun tanımsız davranıştan arınmış olduğunu. `unsafe` tutan bir port ikisine birden sahip olabilir: Anneal kuruluysa `gate` onu çalıştırır ve bir `anneal` satırı yazdırır.
+
 **Testleriniz vakaya dönüşür.** `record --from-tests -- npx jest` (ya da `pytest`) orijinalin kendi test takımını çalıştırır ve birime yaptığı her çağrıyı kaydeder. `--pin-clock` iki tarafta da saati ve rastgele sayıları sabitler, böylece tarihe bağlı kod da eşleşebilir.
 
 <p align="center">

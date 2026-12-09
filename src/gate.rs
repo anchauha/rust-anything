@@ -2374,7 +2374,11 @@ fn lifted_checks(crate_dir: &Path, app: &str) -> Result<GateOutcome> {
     checks.extend(advisories_check(crate_dir));
     checks.push(ported_check(crate_dir));
     let mut notes = Vec::new();
+    add_anneal(crate_dir, &mut checks, &mut notes);
     let mut ran = vec!["fmt", "clippy", "cargo test", "unsafe", "ported"];
+    if checks.iter().any(|c| c.name == crate::anneal::NAME) {
+        ran.push(crate::anneal::NAME);
+    }
     if let Ok(manifest) = Manifest::load(crate_dir) {
         static_checks(
             crate_dir,
@@ -2450,6 +2454,7 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
     checks.extend(lockfile);
     checks.extend(advisories_check(crate_dir));
     checks.push(ported_check(crate_dir));
+    add_anneal(crate_dir, &mut checks, &mut notes);
     let mut sent = 0;
     emit(crate_dir, &checks, &mut sent);
 
@@ -3852,11 +3857,7 @@ pub fn rust_checks(crate_dir: &Path, target_dir: &Path) -> Vec<Check> {
 /// Every `unsafe` in the crate's Rust files has a `// SAFETY:` comment: in `src/`, and in
 /// `build.rs`, `tests/` and the files `#[path]` can reach, which cargo compiles too.
 fn unsafe_check(crate_dir: &Path) -> Check {
-    let crate_rs: Vec<PathBuf> = walk_rs(crate_dir)
-        .into_iter()
-        .filter(|p| !crate::batch_check::is_generated_test(crate_dir, p))
-        .collect();
-    let (unexplained, explained) = unsafe_blocks(&crate_rs);
+    let (unexplained, explained) = crate_unsafe(crate_dir);
     Check {
         fix: None,
         name: "unsafe",
@@ -3870,6 +3871,25 @@ fn unsafe_check(crate_dir: &Path) -> Check {
             )
         },
     }
+}
+
+fn crate_unsafe(crate_dir: &Path) -> (Vec<String>, usize) {
+    let crate_rs: Vec<PathBuf> = walk_rs(crate_dir)
+        .into_iter()
+        .filter(|p| !crate::batch_check::is_generated_test(crate_dir, p))
+        .collect();
+    unsafe_blocks(&crate_rs)
+}
+
+fn add_anneal(crate_dir: &Path, checks: &mut Vec<Check>, notes: &mut Vec<String>) {
+    let Some(check) = crate::anneal::check(crate_dir, crate_unsafe(crate_dir).1, notes) else {
+        return;
+    };
+    let at = checks
+        .iter()
+        .position(|c| c.name == "unsafe")
+        .map_or(checks.len(), |i| i + 1);
+    checks.insert(at, check);
 }
 
 fn unsafe_pass_detail(explained: usize) -> String {

@@ -126,6 +126,7 @@ fn website_gate_page_names_all_checks() {
         "tests",
         "lockfile",
         "advisories",
+        "anneal",
     ] {
         let needle = format!("`{check}`");
         assert!(

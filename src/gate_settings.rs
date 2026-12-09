@@ -1,10 +1,10 @@
 //! `gate-settings.json` in a crate: per-function performance budgets, checked against the last
-//! `bench` of the same port version, and whether hand-written copies of standard-library routines
-//! (`stdlib_copies`) fail `gate`.
+//! `bench` of the same port version, whether hand-written copies of standard-library routines
+//! (`stdlib_copies`) fail `gate`, and whether an Anneal result (`anneal`) can fail it.
 //!
 //! ```json
 //! { "budgets": { "slugify": { "max_times_original": 1.0, "max_ms": 0.05 }, "*": { "max_times_original": 2 } },
-//!   "block_stdlib_copies": true }
+//!   "block_stdlib_copies": true, "anneal": "require" }
 //! ```
 
 use std::collections::BTreeMap;
@@ -34,6 +34,9 @@ pub struct Settings {
     /// of being listed as notes.
     #[serde(default)]
     pub block_stdlib_copies: bool,
+    /// `off`, `report` (the default: a warning) or `require` (a failure fails `gate`).
+    #[serde(default)]
+    pub anneal: crate::anneal::Mode,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
