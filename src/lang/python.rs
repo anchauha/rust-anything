@@ -2187,9 +2187,15 @@ pub fn to_ts_type(hint: &str) -> String {
         }
         "Literal" => args
             .iter()
-            .map(|a| a.trim().replace('"', "'"))
+            .map(|a| match a.trim() {
+                "True" => "true".to_string(),
+                "False" => "false".to_string(),
+                a => a.replace('"', "'"),
+            })
             .collect::<Vec<_>>()
             .join(" | "),
+        // PEP 593: the metadata after the type is for other tools.
+        "Annotated" => arg(0),
         "Callable" => "(...args: unknown[]) => unknown".into(),
         "Any" | "object" => "unknown".into(),
         // Tuples, sets, other dicts and named classes cross as JSON.
@@ -2242,6 +2248,13 @@ mod tests {
             "Record<string, number[]>"
         );
         assert_eq!(to_ts_type("Literal['a', \"b\"]"), "'a' | 'b'");
+        assert_eq!(to_ts_type("Literal[1, 2, -3]"), "1 | 2 | -3");
+        assert_eq!(to_ts_type("Literal[True, False]"), "true | false");
+        assert_eq!(to_ts_type("Annotated[int, \"items per page\"]"), "int");
+        assert_eq!(
+            to_ts_type("typing.Annotated[list[str], Field(min_length=1)]"),
+            "string[]"
+        );
         assert!(to_ts_type("Callable[[int], str]").contains("=>"));
         assert_eq!(to_ts_type("tuple[int, int]"), "tuple");
     }

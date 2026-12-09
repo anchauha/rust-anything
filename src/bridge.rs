@@ -1290,6 +1290,12 @@ impl RType {
             if rest.iter().all(|p| is_string_literal(p)) {
                 return Self::wrap_opt(Self::Str, !nullish.is_empty());
             }
+            if rest.iter().all(|p| is_int_literal(p)) {
+                return Self::wrap_opt(Self::Int, !nullish.is_empty());
+            }
+            if rest.iter().all(|p| matches!(p.trim(), "true" | "false")) {
+                return Self::wrap_opt(Self::Bool, !nullish.is_empty());
+            }
             if rest.len() == 1 {
                 return Self::wrap_opt(Self::from_ts(rest[0]), !nullish.is_empty());
             }
@@ -1321,12 +1327,13 @@ impl RType {
             "string" => Self::Str,
             "number" => Self::F64,
             "int" => Self::Int,
-            "boolean" => Self::Bool,
+            "boolean" | "true" | "false" => Self::Bool,
             "pybytes" => Self::Bytes,
             "pypath" => Self::Path,
             "void" | "undefined" => Self::Unit,
             "RegExp" => Self::RegExp,
             _ if is_string_literal(ts) => Self::Str,
+            _ if is_int_literal(ts) => Self::Int,
             _ => Self::Json,
         }
     }
@@ -1366,6 +1373,12 @@ fn is_string_literal(ts: &str) -> bool {
         && ((ts.starts_with('\'') && ts.ends_with('\''))
             || (ts.starts_with('"') && ts.ends_with('"'))
             || (ts.starts_with('`') && ts.ends_with('`')))
+}
+
+/// `3`, `-1`: a whole-number literal type, as a Python `Literal[3]` gives.
+fn is_int_literal(ts: &str) -> bool {
+    let digits = ts.trim().strip_prefix('-').unwrap_or(ts.trim());
+    (1..=18).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn balanced(ts: &str) -> bool {
@@ -4493,6 +4506,11 @@ mod tests {
             "Option<String>"
         );
         assert_eq!(RType::from_ts("'a' | 'b'").rust(), "String");
+        assert_eq!(RType::from_ts("1 | 2 | -3").rust(), "i64");
+        assert_eq!(RType::from_ts("1 | 2 | undefined").rust(), "Option<i64>");
+        assert_eq!(RType::from_ts("true | false").rust(), "bool");
+        assert_eq!(RType::from_ts("1 | 'a'").rust(), "serde_json::Value");
+        assert_eq!(RType::from_ts("1.5 | 2").rust(), "serde_json::Value");
         assert_eq!(RType::from_ts("`user-${number}`").rust(), "String");
         assert_eq!(RType::from_ts("`a` | `b`").rust(), "String");
         assert_eq!(RType::from_ts("Promise<boolean>").rust(), "bool");

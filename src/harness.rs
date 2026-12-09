@@ -3434,7 +3434,7 @@ fn args_for(
             } else {
                 v
             });
-        } else if let Some(literals) = string_literals(&p.ts_type)
+        } else if let Some(literals) = literal_union(&p.ts_type)
             && rng.below(100) >= 15
         {
             literal.push(args.len());
@@ -3492,18 +3492,25 @@ fn built_in_class(s: &Shape, types: &[LocalType], depth: usize) -> bool {
     }
 }
 
-fn string_literals(ts_type: &str) -> Option<Shape> {
-    if !ts_type.contains(['\'', '"']) {
-        return None;
-    }
+/// A union of literals of one kind (`'kb' | 'mb'`, `1 | 2 | 3`, `true`), maybe with `undefined`
+/// or `null`: the values to draw from.
+fn literal_union(ts_type: &str) -> Option<Shape> {
     let s = shape::parse(ts_type);
+    let kind = |i: &Shape| match i {
+        Shape::LitStr(_) => Some(0),
+        Shape::LitNum(_) => Some(1),
+        Shape::LitBool(_) => Some(2),
+        _ => None,
+    };
     let fits = match &s {
-        Shape::LitStr(_) => true,
+        Shape::LitStr(_) | Shape::LitNum(_) | Shape::LitBool(_) => true,
         Shape::Union(items) => {
-            items.iter().any(|i| matches!(i, Shape::LitStr(_)))
+            let kinds: Vec<_> = items.iter().filter_map(kind).collect();
+            !kinds.is_empty()
+                && kinds.iter().all(|k| *k == kinds[0])
                 && items
                     .iter()
-                    .all(|i| matches!(i, Shape::LitStr(_) | Shape::Undefined | Shape::Null))
+                    .all(|i| kind(i).is_some() || matches!(i, Shape::Undefined | Shape::Null))
         }
         _ => false,
     };
@@ -3622,6 +3629,10 @@ pub(crate) fn shaped(s: &Shape, types: &[LocalType], rng: &mut Rng, depth: usize
         Shape::Null => Value::Null,
         Shape::Undefined => json!({ "$undefined": true }),
         Shape::LitStr(text) => Value::String(text.clone()),
+        // A whole number is written as one (`1`, not `1.0`), so Python receives an `int`.
+        Shape::LitNum(n) if n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0 => {
+            json!(*n as i64)
+        }
         Shape::LitNum(n) => json!(n),
         Shape::LitBool(b) => Value::Bool(*b),
         Shape::Union(items) if !items.is_empty() => {
@@ -6048,6 +6059,15 @@ assert(enc(o).count === 1 && reads === 4, 'answers still read getters')
             })
             .count();
         assert!((70..100).contains(&hits), "{hits}");
+    }
+
+    #[test]
+    fn generates_ints_and_bools_for_a_literal_union() {
+        let cases = generate(&f(&[("level", "1 | 2 | 3")]), 30, &[]);
+        assert!(cases.contains(&json!([1])) && cases.contains(&json!([3])));
+        assert!(!cases.iter().any(|a| a[0].is_f64()), "{cases:?}");
+        let cases = generate(&f(&[("flag", "true")]), 30, &[]);
+        assert!(cases.contains(&json!([true])));
     }
 
     #[test]

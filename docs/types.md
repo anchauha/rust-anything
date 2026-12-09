@@ -98,6 +98,9 @@ Types are read from the hints. `typing.` and quotes around a forward reference a
 | `tuple[int, int]`, `set[str]`, `frozenset[str]` | `serde_json::Value` | |
 | `int \| str`, `Union[int, str]` | `serde_json::Value` | |
 | `Literal['a', 'b']` | `String` | |
+| `Literal[1, 2, 3]` | `i64` | `record` passes the listed values |
+| `Literal[True, False]` | `bool` | |
+| `Annotated[int, "..."]`, `typing.Annotated[int, Field()]` | `i64` | the type before the metadata |
 | `Any`, `object` | `serde_json::Value` | |
 | `Callable[[int], int]` | refused | takes or returns a function |
 | `Iterator[int]`, `Generator[int, None, None]` | refused | a lazy iterator |

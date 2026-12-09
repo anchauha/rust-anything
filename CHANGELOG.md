@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Python `Literal[1, 2, 3]` becomes `i64` and `Literal[True, False]` becomes `bool`, and
+  `record` passes the listed values as ints and bools. `Annotated[T, ...]` maps as `T`. Before,
+  all three became `serde_json::Value`, and `record` passed whole-number literals as floats
+  (`1.0`), which a port declared with `i64` could never match (#2036).
 - Batch checks decode Python's `{"$float": "1.0"}` marker. A unit whose recorded results are
   all whole-valued floats made `batch_check`'s `decode_f64` skip every case, so `go` and `gate`
   failed with "0 recorded cases matched" while `diff` matched them all (#2072).
