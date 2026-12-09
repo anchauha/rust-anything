@@ -9,6 +9,7 @@ description: diff replays every recorded case against the Rust. known-diffs.json
 rust-anything build <crate>
 rust-anything diff <crate>                     # must be N/N
 rust-anything diff <crate> --json
+rust-anything diff <crate> --all               # every mismatch, not only the first 20
 ```
 
 `diff` replays `cases.jsonl` against the built Rust module, called the way the original's callers call it, and lists the mismatches. A mismatch is a behavior difference: fix the port, never the recording.
@@ -23,6 +24,19 @@ comparison: exact
 ```
 
 The `comparison:` line comes first and says how strictly the results were compared. Each distinct difference groups the failing cases that first differ at the same place, with how many cases it covers and a short id, so one fix often clears many cases; the `at` line under a mismatch says where in the result it first differs.
+
+Groups also name the likely cause when the two values show one: float rounding, int vs float, number as text, null vs undefined, undefined vs missing, whitespace, letter case, unicode, error class or error message. Each group prints one example case, largest group first. A mismatch whose case came from a test, an inputs file or a fuzz find says so on a `from` line (`from tests "parses hours" (test/ms.test.ts:12)`), and `--json` carries the same `from`. `diff` lists the first 20 mismatches; `--all` lists every one, and the groups always count them all.
+
+## Known failures
+
+A port can land a function at a time. List the cases it does not match yet in `<crate>/known-failures.txt`, one `<function> <case>` per line, where the case is the hash `diff --redact` prints:
+
+```sh
+rust-anything diff <crate> --write-known-failures   # list every case failing now
+rust-anything diff <crate> --prune-known-failures   # delete the lines that pass now
+```
+
+A listed case that fails counts as a known failure, not a failure, and `diff` prints `Progress: passing 80, known-failing 15, failing 5 of 100 cases`. A listed case that passes fails `gate` and names the line to delete, so the list only shrinks. See [Gate](/docs/concepts/gate#known-failures-and-progress).
 
 ## Known diffs
 

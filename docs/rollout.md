@@ -65,7 +65,11 @@ correctly, or it is not sent: copies once went to a region that could not read t
 and every one of them failed for a reason that had nothing to do with the port.
 
 - `shadow` does this for a unit inside the app: the caller gets the original's result, and the
-  Rust result is compared.
+  Rust result is compared. For TS/JS and Python, `--sample` compares a share of calls, `--until`
+  stops comparing after a day, and `--side-effects` keeps the port away from exports that write,
+  send or charge. `RUST_ANYTHING_SHADOW_JOURNAL=<file>` logs each mismatching call, and
+  `fuzz --journal <file> --keep` keeps the ones the original answers the same twice and the port
+  gets wrong as recorded cases.
 - `app shadow` does it for a server: a proxy answers each client from the original, sends the
   same request to the build afterwards, compares the answers, and logs each mismatch to
   `rust/app-cases/shadow/mismatches.jsonl`. The build's outbound HTTP and mail go to local sinks,
@@ -92,16 +96,16 @@ last rows are what Rust Anything does not stop.
 | --- | --- |
 | The port differs on an input that was recorded | `diff`, and `gate`'s `behavior` check; `app replay` for a whole app |
 | The port differs on an input nobody recorded | `gate`'s `held-out` check, `fuzz --keep`, `record --from-tests`, real inputs with `record --inputs` |
-| A difference only production traffic shows | `shadow`, `app shadow --keep`, and front door fallback journals read by `obligations fallbacks` |
+| A difference only production traffic shows | `shadow` with its journal and `fuzz --journal --keep`, `app shadow --keep`, and front door fallback journals read by `obligations fallbacks` |
 | A wrong error type, or an error path the port never reaches | `diff` compares the error class (`record --messages` adds the message); `gate`'s `error cases` and `panics` checks |
 | A forgotten side effect: a webhook, an email, a database row | `app record --effects` and `--db-dump`, compared by `app replay` |
 | The port answers from the recording instead of computing | `gate`'s `literals`, `runtime` and `spawns` checks |
-| The checks were weakened: cases edited, tests deleted, differences accepted | `gate`'s `recording`, `tests`, `known diffs` and `accepted diffs` checks |
+| The checks were weakened: cases edited, tests deleted, differences accepted, failures listed | `gate`'s `recording`, `tests`, `tests baseline`, `known diffs`, `accepted diffs` and `known failures` checks; a case field nothing reads is refused, so a misspelled check is never skipped |
 | A check itself stopped catching what it should | `selftest` plants wrong ports and expects each to be refused |
 | The original changed after it was recorded | `gate`'s `recording` check, `map --check`, and `app drift` for a whole app |
 | A correction the user made is lost in the next unit | `rules`: every later prompt carries `rust/RULES.md` |
 | Something the original offers that no case exercises (an export, a flag, a route, an environment variable) | `gate`'s `coverage` check for exports; `obligations --check`, which `app lift` also runs |
-| The port is slower as its callers call it | `bench`, bridge included |
+| The port is slower as its callers call it | `bench`, bridge included, and `gate`'s `budgets` check against the budgets in `gate-settings.json` |
 | A move that cannot be undone | `RUST_ANYTHING_UNIT_<NAME>=original`, `disable`, `log` |
-| A hand-written version of a routine the original took from its standard library (Ruby sees no extension in `..png`) | Only a case with that input. Add real file names, paths and domain strings with `--inputs` |
+| A hand-written version of a routine the original took from its standard library (Ruby sees no extension in `..png`) | `gate`'s `stdlib copies` check names the copy and the inputs where it usually differs (a note, or a failure with `"block_stdlib_copies": true`); a case with that input, added with `--inputs`, proves it |
 | Load, concurrency, memory and failure behavior | Not compared. Load tests, fault injection and a failover rehearsal ([Behavior beyond output](porting-guide.md#behavior-beyond-output)) |

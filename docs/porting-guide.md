@@ -72,7 +72,9 @@ An error is behavior. In a port:
   `map_err` to a catch-all variant) unless the original does the same. A `return vs throw`
   mismatch, or a different error type, is usually a wrapper.
 - When reading a mismatch, read the raw error on both sides: `diff --json` gives the expected
-  and the actual result of each of the first mismatches. Do not summarize a mismatch as "failed".
+  and the actual result of each of the first mismatches (`--all` for every one), and groups
+  them by likely cause, `error class` or `error message` among them. Do not summarize a mismatch
+  as "failed".
 
 ## Find the cases nobody wrote
 
@@ -90,11 +92,14 @@ Run discovery as its own lane, apart from fixing the failing cases:
   `record --inputs` takes real inputs (production samples, bug reports).
 - `shadow` runs a unit's original and port side by side in the app, and `app shadow --keep`
   saves each live request a server's build answered differently as an input for `app record`.
+  A TS/JS or Python shadow can compare a sample of calls until a given day, skip exports with side
+  effects, and journal each mismatch (`RUST_ANYTHING_SHADOW_JOURNAL`); `fuzz --journal <file>
+  --keep` turns the journaled calls that reproduce into recorded cases.
 - A front door run with `RUST_ANYTHING_FALLBACK_JOURNAL` set logs every command or request it
   handed to the original; `obligations fallbacks --inputs` turns the unexplained ones into inputs.
 
 Keep a candidate only when it reproduces: the original gives the same answer twice (`app record`
-runs every case twice) and the port differs. Shopify kept only candidates that passed in Ruby and
+and `fuzz --journal` run every case twice) and the port differs. Shopify kept only candidates that passed in Ruby and
 failed in Rust.
 
 ## Behavior beyond output

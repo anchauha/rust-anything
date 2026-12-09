@@ -37,3 +37,23 @@ Four languages have no shadow module yet, and `shadow` stops with what to do ins
 `RUST_ANYTHING_UNIT_<NAME>=original` sends one unit to the original before the mode is read, in every shadow but C: the Java classes read it, and so do the TS, Python, Go and Ruby modules.
 
 The public API does not change. Callers import the same functions, or the shadow module in their place; a C shadow is compiled and linked into the build.
+
+## Mirror with limits (TS/JS and Python)
+
+```sh
+rust-anything shadow <crate> --sample 0.05 --until 2026-12-31 --side-effects send_mail,charge
+```
+
+- `--sample` compares that share of calls (above 0, at most 1); the rest run the original alone.
+- `--until` stops comparing after that UTC day, so a forgotten shadow stops costing calls.
+- `--side-effects` names exports or classes that write, send or charge: the original runs alone for them and the port is never called, so nothing happens twice.
+
+## From a mismatch to a recorded case
+
+Set `RUST_ANYTHING_SHADOW_JOURNAL=<file>` where the app runs, and the shadow appends each mismatching call to that file in `record --inputs` format. The journal holds real inputs: keep it where such data may be kept. Then:
+
+```sh
+rust-anything fuzz <crate> --journal <file> --keep
+```
+
+runs each journaled call twice through the original and compares it only when both answers agree, so a call that depends on the clock or on outside state is dropped, not kept. `--keep` appends the calls the port still gets wrong to `cases.jsonl`, each with the journal file and line in its `from`, and `diff` checks them from then on.

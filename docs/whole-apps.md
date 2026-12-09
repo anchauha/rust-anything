@@ -357,6 +357,25 @@ rust-anything app shadow . --build ./server-rs --upstream 127.0.0.1:3000 --keep
 - It runs until Ctrl-C; `--requests 100` stops after 100 requests and exits 1 if any mismatched.
   CLIs are not covered yet, and there is no MCP tool, since it runs until stopped.
 
+For a unit inside the app, `shadow <crate>` writes a drop-in that answers every caller from the
+original and compares the port's answer. For TS/JS and Python it takes the limits a mirror needs:
+
+```sh
+rust-anything shadow rust/slug-rs --sample 0.05 --until 2026-12-31 --side-effects send_mail,charge
+RUST_ANYTHING_SHADOW_JOURNAL=/var/tmp/slug-mismatches.jsonl node server.js
+rust-anything fuzz rust/slug-rs --journal /var/tmp/slug-mismatches.jsonl --keep
+```
+
+- `--sample` compares that share of calls (above 0, at most 1); the rest run the original alone.
+- `--until` stops comparing after that UTC day, so a forgotten shadow stops costing calls.
+- `--side-effects` names exports or classes that write, send or charge: the original runs alone
+  for them and the port is never called, so nothing happens twice.
+- With `RUST_ANYTHING_SHADOW_JOURNAL` set, each mismatching call is appended to that file in
+  `record --inputs` format. It holds real inputs: keep it where such data may be kept.
+- `fuzz --journal` replays those calls: each runs twice through the original and is compared only
+  when both answers agree, and `--keep` appends the ones the port still gets wrong to
+  `cases.jsonl`, each with the journal file and line in its `from`.
+
 ### Libraries
 
 A library has no process to replay: its public API is the front door, and each unit's recorded

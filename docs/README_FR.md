@@ -209,6 +209,7 @@ Shopify n'a pas utilisé Rust Anything. C'est la même approche, packagée pour 
 | `rust-anything result <id>` | Lit une partie d'un résultat trop gros pour être donné en entier (`--detail summary` ou `auto` le garde), par JSON pointer, `--match` et pages |
 | `rust-anything rules <repo> --add "<rule>"` | Comportement que vous avez corrigé, conservé par chaque portage suivant |
 | `rust-anything map <repo>` | Chaque unité, son crate, ses cas et son dernier diff |
+| `rust-anything cases <crate>` | Par fonction : cas, part qui a levé une erreur, erreurs les plus fréquentes ; `--stats` ajoute les types de valeur par argument et par résultat ; `--minimize` liste les cas qui n'apportent rien de nouveau |
 | `rust-anything log <repo>` | Chaque activation ou désactivation, chaque résultat de wire, lift et gate, depuis `rust/audit.jsonl` |
 | `rust-anything setup` / `doctor` / `mcp` | Installation pour les agents, vérification des runtimes, serveur MCP |
 

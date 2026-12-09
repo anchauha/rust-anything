@@ -213,6 +213,7 @@ Shopify Rust Anything-ஐ பயன்படுத்தல. இது அதே
 | `rust-anything result <id>` | முழுதாகத் தர முடியாத அளவு பெரிய முடிவின் ஒரு பகுதியைப் படிக்கிறது (`--detail summary` அல்லது `auto` அதை வைத்திருக்கும்), JSON pointer, `--match` மற்றும் பக்கங்களாக |
 | `rust-anything rules <repo> --add "<rule>"` | நீங்க திருத்துன behavior, அப்புறம் வர்ற எல்லா ports-லயும் இருக்கும் |
 | `rust-anything map <repo>` | ஒவ்வொரு unit, அதோட crate, cases மற்றும் கடைசி diff |
+| `rust-anything cases <crate>` | ஒவ்வொரு function-க்கும்: cases, error எறிந்தவற்றின் பங்கு, அதிகம் வந்த errors; `--stats` ஒவ்வொரு argument மற்றும் முடிவுக்கும் மதிப்பு வகைகளைச் சேர்க்கும்; `--minimize` புதிதாக எதையும் சேர்க்காத cases-ஐப் பட்டியலிடும் |
 | `rust-anything log <repo>` | `rust/audit.jsonl`-ல இருந்து ஒவ்வொரு on/off, wire, lift மற்றும் gate result |
 | `rust-anything setup` / `doctor` / `mcp` | Agents-க்கு install, runtimes check, MCP server |
 

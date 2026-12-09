@@ -209,6 +209,7 @@ Shopify, Rust Anything kullanmadı. Yaklaşım aynı, sizin uygulamanız için p
 | `rust-anything result <id>` | Tamamı verilemeyecek kadar büyük bir sonucun bir kısmını okur (`--detail summary` ya da `auto` onu saklar): JSON pointer, `--match` ve sayfalarla |
 | `rust-anything rules <repo> --add "<rule>"` | Düzelttiğiniz davranış, sonraki her portta korunur |
 | `rust-anything map <repo>` | Her birim, crate'i, vakaları ve son diff'i |
+| `rust-anything cases <crate>` | Fonksiyon başına: vakalar, hata fırlatanların oranı, en sık hatalar; `--stats` argüman ve sonuç başına değer türlerini ekler; `--minimize` yeni bir şey katmayan vakaları listeler |
 | `rust-anything log <repo>` | Her devreye alma ya da kapatma, her wire, lift ve gate sonucu, `rust/audit.jsonl` dosyasından |
 | `rust-anything setup` / `doctor` / `mcp` | Ajanlar için kurulum, çalışma ortamı kontrolü, MCP sunucusu |
 

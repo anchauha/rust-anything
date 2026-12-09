@@ -208,8 +208,8 @@
   silent default; and claims in `rust/MAP.md` name their cases and paths, inform without locking,
   and lapse after two hours unless renewed.
 - Each recorded case keeps where it came from as an optional `from` field: the `--inputs` file and
-  line, the test name and test file:line for `--from-tests`, or the seed and round of the `fuzz
-  --keep` run that found it. A line without one is a generated case. `diff` shows it next to each
+  line, the test name and test file:line for `--from-tests`, the seed and round of the `fuzz
+  --keep` run that found it, or the journal file and line of a call `fuzz --journal --keep` kept. A line without one is a generated case. `diff` shows it next to each
   mismatch (text and JSON) and `cases` counts each function's cases by source. Older recordings
   load as before.
 - `record --from-tests` captures Ruby test suites (RSpec, Minitest or any runner, e.g.

@@ -22,12 +22,37 @@ Done means `gate` passes. It checks:
 - `held-out`: fresh inputs from a new seed, and recorded ones with one change, must match the original (TS/JS napi and Python PyO3 ports; `--held-out-cases 0` turns it off);
 - `literals`: no recorded values hard-coded in the port;
 - `spawns` and `runtime`: the port does not run the original, start another program, or read the recording;
-- `tests`: no tests or assertions removed since the last passing gate;
+- `tests`: no tests or assertions removed since the last passing gate. If `.rust-anything/tests.json` is gone although the last gate in that folder passed, `tests baseline` fails; `--accept-missing-baseline "<reason>"` passes it and writes the reason into the verdict and the audit log;
+- `known failures`: a case listed in `known-failures.txt` that now passes, or entries added since the last passing gate (until `--accept-known-failures N`);
+- `budgets`: the performance budgets in `gate-settings.json`, checked against the last `bench` of the same port version;
+- `stdlib copies`: hand-written copies of standard-library routines the original calls, listed as notes, or failing with `"block_stdlib_copies": true` in `gate-settings.json`;
 - a recorded case for every export, or a waiver ([coverage](/docs/concepts/coverage)); the line count next to it is information only;
 - `lifted`: after [`app lift`](/docs/whole-apps/lift) the unit has no bindings, so `build`, `api` and `behavior` do not run and gate lists what it ran instead. `app replay` checks the behavior. The check fails while `rust/app` can still hand cases to the original;
 - `lockfile` and `advisories` (warnings only): reported in gate output without failing the gate.
 
 Each failed check carries a `fix`: run that first.
+
+## Known failures and progress
+
+`known-failures.txt` lists the recorded cases the port does not match yet ([Diff](/docs/concepts/diff#known-failures)). A listed case that fails does not fail `behavior`, whose line says how many known failures it set aside. Every gate prints `progress`, passing, known-failing and failing cases of the total, and appends it with the time and the commit to `.rust-anything/progress.jsonl` (the last 100 runs):
+
+```sh
+rust-anything gate <crate> --history          # the counts of the last runs, without running the gate
+```
+
+## Budgets
+
+`gate-settings.json` in the crate sets how slow the port may be, per function or for every function (`*`):
+
+```json
+{ "budgets": { "slugify": { "max_times_original": 1.5, "max_ms": 0.05 }, "*": { "max_times_original": 2 } } }
+```
+
+`max_times_original` is the port's time over the original's and `max_ms` the port's time per call in milliseconds, both with the bridge included. `bench` saves its rows in `.rust-anything/last-bench.json`, and `gate` checks the budgets against them when they were timed on the same port version. Gate never runs `bench` itself: without a current run it says the budgets were not checked. A misspelled field or a budget for a function the unit does not port fails the check.
+
+## Standard-library copies
+
+A port that splits a file name on the last `.` by hand usually differs from the original's `path.extname` or `File.extname` on `..png` or `.bashrc`. When the original calls such a routine (file extension or basename, path joining, whitespace trimming, case-insensitive compare, URL encoding, integer parsing with a radix) and the port has a hand-written version, `gate` names the port's file and line, the original's call and the inputs where they usually part. Add those inputs with `record --inputs`, or use a crate that does the same as the original's routine. `"block_stdlib_copies": true` in `gate-settings.json` makes the findings fail the gate.
 
 ## Then report, and wait
 

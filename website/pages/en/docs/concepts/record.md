@@ -7,7 +7,7 @@ description: record runs the original on generated edge cases, semantic traps, i
 
 ```sh
 rust-anything record <crate>
-rust-anything record <crate> --from-tests -- npx jest      # or: -- pytest
+rust-anything record <crate> --from-tests -- npx jest      # or: -- pytest, -- bundle exec rspec
 rust-anything record <crate> --inputs extra.jsonl
 ```
 
@@ -18,10 +18,12 @@ rust-anything record <crate> --inputs extra.jsonl
 - **Generated edge cases**: non-ASCII, emoji, `-0`, `NaN`, ints where floats are expected, and more (`--count` sets how many per function).
 - **Semantic traps** in every parameter: string length and case, signed division, overflow edges, float printing, map and sort order.
 - **Regex traps** for every function in a file that uses regexes: the Turkish dotless `ı`, the Kelvin sign, long s, Arabic-Indic digits, line separators, final sigma, zero-width joiners.
-- **The original's own tests**: `--from-tests -- <test command>` records every call the test suite makes to the unit's exported functions (TS/JS with any runner, Python with pytest or unittest). The source is restored afterwards. On vercel/ms it captured 340 calls from 167 Jest tests.
+- **The original's own tests**: `--from-tests -- <test command>` records every call the test suite makes to the unit's exported functions (TS/JS with any runner, Python with pytest or unittest, Ruby with RSpec, Minitest or any runner). The source is restored afterwards. On vercel/ms it captured 340 calls from 167 Jest tests.
 - **Your inputs**: `--inputs cases.jsonl` with one `{"fn": name, "args": [...]}` per line. Add real inputs (production samples, bug reports); the user input that breaks prod is rarely one a generator thinks of.
 
 Python callers pass `1` as often as `1.0`, so recording passes integral numbers as ints in every fourth Python case.
+
+Each case `record` did not generate keeps where it came from in a `from` field: the `--inputs` file and line, the test name and test file:line for `--from-tests` (Jest or Vitest test name, pytest id, unittest method, Ruby example), the seed and round of the `fuzz --keep` run that found it, or the shadow journal line for `fuzz --journal --keep`. A line without one is a generated case. `diff` shows it next to each mismatch, so a failing case leads back to the test or input that made it.
 
 ## Classes: every state
 
@@ -56,7 +58,9 @@ JSON cannot express `undefined`, NaN, Infinity, -0 or lone surrogates. Structure
 | `{"$num": "NaN"}` | a number JSON cannot hold (`NaN`, `Infinity`, `-0`) |
 | `{"$utf16": [...]}` | a string given as UTF-16 code units, for lone surrogates |
 
-`rust-anything cases <crate>` summarizes a recording without scripting over `cases.jsonl`: per function or class, the cases, the share that threw and the errors thrown most, with a warning for a function that throws on more than a third of at least 5 cases. `--stats` adds the kinds of value each argument took (string, integer, float, boolean, null, array and its item kinds, object, or a marker such as `$utf16`, `$bigint`, `$date`), the kinds of result, the error classes and where markers appear. `--json` prints the same as JSON, with the raw counts (`cases`, `threw`) and no share: divide `threw` by `cases`.
+`rust-anything cases <crate>` summarizes a recording without scripting over `cases.jsonl`: per function or class, the cases, the share that threw and the errors thrown most, with a warning for a function that throws on more than a third of at least 5 cases. `--stats` adds the kinds of value each argument took (string, integer, float, boolean, null, array and its item kinds, object, or a marker such as `$utf16`, `$bigint`, `$date`), the kinds of result, the error classes and where markers appear. `--json` prints the same as JSON, with the raw counts (`cases`, `threw`) and no share: divide `threw` by `cases`. Each function also counts its cases by source (`from: generated 120, tests 34`, `sources` in JSON).
+
+`cases --minimize` lists the cases that add nothing new: exact duplicates of another line, and generated cases whose argument shapes (sign, size, text kind, list order, object keys) and outcome another case already has. Cases from tests, inputs files, fuzz finds and journals stay, and so does any case `known-diffs.jsonl` names. It writes nothing; `cases --minimize --write` drops them and updates `recorded-from.json`, so `diff` and `gate` still trust the recording. If the original keeps state between calls, record again instead.
 
 C inputs outside a function's contract can crash the original. The C driver runs each case in a forked child and records `crash: SIGSEGV`; `diff` accepts any port behavior there, since C's is undefined.
 

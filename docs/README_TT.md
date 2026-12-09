@@ -209,6 +209,7 @@ Shopify Rust Anything кулланмады. Бу шул ук алым, сезн�
 | `rust-anything result <id>` | Тулысынча бирергә артык зур нәтиҗәнең бер өлешен укый (`--detail summary` яки `auto` аны саклый): JSON pointer, `--match` һәм битләр белән |
 | `rust-anything rules <repo> --add "<rule>"` | Сез төзәткән тотыш, киләсе һәр порт саклый |
 | `rust-anything map <repo>` | Һәр берәмлек, аның crate'ы, очраклары һәм соңгы diff |
+| `rust-anything cases <crate>` | Һәр функция буенча: очраклар, хата ыргытканнарның өлеше, иң еш хаталар; `--stats` һәр аргумент һәм нәтиҗә өчен кыйммәт төрләрен өсти; `--minimize` яңа бернәрсә дә өстәмәгән очракларны күрсәтә |
 | `rust-anything log <repo>` | Һәр кабызу яки сүндерү, һәр wire, lift һәм gate нәтиҗәсе, `rust/audit.jsonl` эченнән |
 | `rust-anything setup` / `doctor` / `mcp` | Агентлар өчен урнаштыру, эшләү мохитләрен тикшерү, MCP сервер |
 

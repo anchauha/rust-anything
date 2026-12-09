@@ -209,6 +209,7 @@ Shopify Rust Anything ulanmady. Bu şol bir çemeleşme, siziň programmaňyz ü
 | `rust-anything result <id>` | Doly bermek üçin örän uly netijäniň bir bölegini okaýar (`--detail summary` ýa-da `auto` ony saklaýar): JSON pointer, `--match` we sahypalar bilen |
 | `rust-anything rules <repo> --add "<rule>"` | Siziň düzeden özüni alyp barşyňyz, soňky her portda saklanýar |
 | `rust-anything map <repo>` | Her birlik, onuň crate-i, ýagdaýlary we soňky diff |
+| `rust-anything cases <crate>` | Her funksiýa boýunça: ýagdaýlar, ýalňyşlyk zyňanlaryň paýy, iň köp duşýan ýalňyşlyklar; `--stats` her argument we netije boýunça baha görnüşlerini goşýar; `--minimize` täze hiç zat goşmaýan ýagdaýlary sanaýar |
 | `rust-anything log <repo>` | Her işe goýbermek ýa-da öçürmek, her wire, lift we gate netijesi, `rust/audit.jsonl` içinden |
 | `rust-anything setup` / `doctor` / `mcp` | Agentler üçin gurnama, işleýiş gurşawlaryny barlamak, MCP serweri |
 

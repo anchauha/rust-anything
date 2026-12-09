@@ -209,6 +209,7 @@ Shopify 沒有使用 Rust Anything。這是同一種做法，為你的應用程�
 | `rust-anything result <id>` | 讀取一個大到無法整體回傳的結果的一部分（`--detail summary` 或 `auto` 會保存它），依 JSON pointer、`--match` 與分頁 |
 | `rust-anything rules <repo> --add "<rule>"` | 你修正過的行為，之後每次移植都會保留 |
 | `rust-anything map <repo>` | 每個單元、它的 crate、案例和最近一次 diff |
+| `rust-anything cases <crate>` | 依函式：案例數、拋出例外的比例、最常見的錯誤；`--stats` 加上每個參數與結果的值類型；`--minimize` 列出沒有帶來新內容的案例 |
 | `rust-anything log <repo>` | 每一次啟用或關閉，以及每個 wire、lift 和 gate 的結果，來自 `rust/audit.jsonl` |
 | `rust-anything setup` / `doctor` / `mcp` | 為代理安裝、檢查執行環境、MCP 伺服器 |
 

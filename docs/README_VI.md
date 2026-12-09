@@ -209,6 +209,7 @@ Shopify không dùng Rust Anything. Đây là cùng một cách làm, được �
 | `rust-anything result <id>` | Đọc một phần của kết quả quá lớn để trả nguyên vẹn (`--detail summary` hoặc `auto` giữ lại), theo JSON pointer, `--match` và từng trang |
 | `rust-anything rules <repo> --add "<rule>"` | Hành vi bạn đã sửa, được giữ trong mọi bản port sau này |
 | `rust-anything map <repo>` | Mọi unit, crate của nó, các case và diff gần nhất |
+| `rust-anything cases <crate>` | Theo từng hàm: số case, tỉ lệ ném lỗi, các lỗi thường gặp nhất; `--stats` thêm kiểu giá trị theo từng đối số và kết quả; `--minimize` liệt kê các case không thêm gì mới |
 | `rust-anything log <repo>` | Mọi lần bật hoặc tắt, mọi kết quả wire, lift và gate, từ `rust/audit.jsonl` |
 | `rust-anything setup` / `doctor` / `mcp` | Cài đặt cho agent, kiểm tra runtime, server MCP |
 

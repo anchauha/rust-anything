@@ -249,7 +249,17 @@ of each. Port leaves first and check each as you go: `diff --fn <name>` compares
 function's cases and says how many it left out. A group named `engine limit` is a case where the
 original ran out of stack or memory; one named `marker not revived` points at the generated glue,
 not the port. To hand a failing diff to someone else, `diff --redact` shows only shapes and
-hashes, no arguments or outputs.
+hashes, no arguments or outputs. A group can also name a likely cause (float rounding, int vs
+float, null vs undefined, whitespace, letter case, unicode, error class), and a mismatch whose case
+came from a test, an inputs file or a fuzz find says so on its `from` line: read that test or input
+before guessing. `diff --all` lists every mismatch, not only the first 20.
+
+To land a port a function at a time, the cases it does not match yet can be listed in
+`<crate>/known-failures.txt` (`diff --write-known-failures`). A listed case that fails counts as a
+known failure; one that starts passing fails `gate` until its line is deleted
+(`diff --prune-known-failures`), so the list only shrinks. Listing cases is the user's call: new
+entries fail `gate` until they pass `--accept-known-failures N`. `gate --history` shows passing,
+known-failing and failing cases over the last runs.
 
 A mismatch is a behavior difference: fix the port, never the recording. An intended difference
 (the bug fix that follows a passing `gate`, or a value Rust cannot hold, such as a lone surrogate)
@@ -277,7 +287,13 @@ a mismatch go away: a difference beyond it is a bug in the port.
 Follow `bench`'s verdict: ship, keep the slower functions in the source language, speed up a
 port that is slower on its own, or port a bigger unit (batch or include the callers) where the
 crossing is the cost. Do not ship a port that makes callers slower without
-saying so.
+saying so. When the crate has budgets in `gate-settings.json`, run `bench` before `gate`: gate
+checks them against the last `bench` of the same port version and never runs it itself.
+
+Where the original calls a standard-library routine (`path.extname`, `File.basename`,
+`strings.TrimSpace`, `urllib.parse.quote`, `int(s, 16)`), use the Rust equivalent that behaves the
+same, not a hand-written split or loop. `gate` names each hand-written copy it finds with the
+inputs where such copies usually differ (`..png`, `.bashrc`): add those with `record --inputs`.
 
 ## 3b. Find new cases: a separate lane
 
@@ -288,9 +304,15 @@ stop to hunt for new inputs. Finding is its own step, after `diff` passes or by 
 rust-anything fuzz <crate> --time 600 --keep   # inputs where the port differs go into cases.jsonl
 ```
 
-Also `record --from-tests -- <test command>`, real inputs with `record --inputs`, and the
-mismatches `shadow` reports. Every new mismatch goes back to the fixing lane. Keep an input you
-add by hand only when the original answers it the same way twice and the port differs.
+Also `record --from-tests -- <test command>` (TS/JS, Python, and Ruby with
+`-- bundle exec rspec` or any runner), real inputs with `record --inputs`, and the mismatches
+`shadow` reports. In a running app (TS/JS, Python), limit the shadow with `--sample`, `--until` and
+`--side-effects`, and set `RUST_ANYTHING_SHADOW_JOURNAL=<file>`: `fuzz <crate> --journal <file>
+--keep` turns each journaled call the original answers the same twice and the port gets wrong into
+a case. Every new mismatch goes back to the fixing lane. Keep an input you add by hand only when
+the original answers it the same way twice and the port differs. Each case keeps where it came from
+(`cases` counts them by source). When a lane has added many, `cases --minimize` lists the ones that
+add nothing new; drop them with `--write` only with the user's yes.
 
 ## 4. Ship it safely
 
@@ -331,10 +353,12 @@ runs on an edited `cases.jsonl`: compute every result, and never weaken a test o
 
 **Never loosen a verdict to turn it green.** These flags make a pass weaker, and only the user
 decides to use them, after reading what they cover: `--accept-known-diffs`,
+`--accept-known-failures`, `--accept-missing-baseline`,
 `--accept-smaller-recording`, `--accept-dropped` and `record --allow-dropped`, `--float-tolerance`
 (above `1e-6` also `--allow-large-tolerance`), `--ignore-key-order`, `record --no-messages`, and
 `enable --force`. Do not
-write a `[[size]]` decision, add lines to `known-diffs.jsonl`, delete `recorded-from.json` or a recorded case, or lower
+write a `[[size]]` decision, add lines to `known-diffs.jsonl` or `known-failures.txt`, raise a budget in
+`gate-settings.json`, delete `recorded-from.json`, `.rust-anything/tests.json` or a recorded case, or lower
 `go --min-cases` to get a pass. Each loosening is printed on the first line of the verdict; quote
 it in your report. A pass whose `comparison` line lists a tolerance, accepted differences or
 dropped inputs is a weaker pass: say so.

@@ -1,6 +1,6 @@
 # Status
 
-What works, and how each part was last checked. Updated 2026-12-07.
+What works, and how each part was last checked. Updated 2026-12-09.
 
 ## Summary
 
@@ -138,6 +138,12 @@ Details of every run: [real-world.md](real-world.md) (TS/JS) and
 | `bridge --end-state`, `gate`'s count of new known diffs | Tested | `tests/end_state.rs` bridges a Python unit with and without the flag; unit tests in `src/bridge.rs` (old manifests load without one), `src/gate.rs` and `src/mcp.rs`; not yet run on a real port |
 | MCP skills extension (`skills/list`, `skills/get`, `resources/read`) | Tested | unit tests in `src/mcp.rs` against the SEP-2640 message shapes, SHA-256 checked on known vectors; not yet tried with a real client such as VS Code |
 | Evals (`evals/`) | Tested | cases load with `claude plugin eval --max-cost-usd 0`; `score.py` checked on hand-made workspaces (rust-anything's flow and hand-written bindings pass the runs-in-Rust probe, untouched originals fail it); no agent has run the current prompts |
+| Case provenance (`from` on a case line), sources in `cases` and `diff`, `cases --minimize` | Tested (TS/JS, Python, Ruby captures; minimize on unit tests) | `src/cases.rs`: sources counted per function, exact duplicates and generated cases of one shape and outcome dropped, cases from tests, inputs, fuzz and journals and any case `known-diffs.jsonl` names kept, a torn last line refused, `--write` rehashes so the `recording` check still trusts it; `src/from_tests.rs` and `tests/recording.rs` (`records_the_calls_a_ruby_test_suite_makes_with_their_test_and_line`) keep test names and lines; `tests/json_output.rs` runs `cases --minimize --json`; `tests/fuzz.rs` checks a case kept by `fuzz --journal` names its journal. Not yet run on a real port |
+| `diff` causes and `diff --all` | Tested | `src/mismatch.rs`: causes named (float rounding, int vs float, null vs undefined, whitespace, letter case, unicode, error class and message), groups split by cause keep their old id without one, one example per group with its source |
+| `known-failures.txt`, `gate` progress and `gate --history`, missing tests baseline | Tested (TS/JS napi) | `tests/known_failures.rs`: a port passes on what it matches with the rest listed, a listed case that starts passing fails `gate` with the line to delete, new entries fail until `--accept-known-failures`, `--prune-known-failures` deletes them; `src/known_failures.rs` (parsing, write and prune, a class listed under its class, history) and `src/gate.rs`. Not yet run on a real port |
+| Strict loading (`cases.jsonl` fields, `record --inputs` lines, `rust-anything.json`, `pinned.json`) | Tested | `src/recording.rs`: every field a recorder writes, `from` included, is known and a misspelled one is named with its line in `verify`; `src/harness.rs` refuses an input line with an unknown field; `src/cases.rs` refuses one in `cases`; the manifest refuses a misspelled setting and keeps `legacy_recording` |
+| `shadow --sample`, `--until`, `--side-effects`, the mismatch journal, `fuzz --journal` | Tested (TS/JS, Python) | `src/shadow.rs`: a Python and a TS shadow journal mismatches and leave side-effect exports and expired calls to the original, a bad mirror is refused before anything is written; `tests/fuzz.rs` `a_shadow_journal_becomes_cases_only_where_the_original_repeats_itself_and_the_port_differs`. Not yet run in a real app |
+| `gate` budgets (`gate-settings.json`, `.rust-anything/last-bench.json`) and the `stdlib copies` check | Tested (unit tests only) | `src/gate_settings.rs`: budgets checked against the last `bench` of the same port version only, a misspelled field or an unknown function fails, no file is no check; `src/stdlib_copies.rs`: each routine found where the original calls it and the port writes it, nothing without both sides, notes unless `block_stdlib_copies` |
 
 ## Which command covers which language
 

@@ -188,6 +188,7 @@ Ang **Verified** ay nangangahulugang na-port nang end-to-end sa totoong code na 
 | `rust-anything result <id>` | Basahin ang bahagi ng malaking result |
 | `rust-anything rules <repo> --add "<rule>"` | Itago ang behavior rule para sa mga susunod na port |
 | `rust-anything map <repo>` | Ipakita ang units, crate, cases at huling diff |
+| `rust-anything cases <crate>` | Bawat function: mga case, bahaging nag-throw ng error, pinakamadalas na error; idinadagdag ng `--stats` ang uri ng value bawat argument at resulta; inililista ng `--minimize` ang mga case na walang bagong idinadagdag |
 | `rust-anything log <repo>` | Ipakita ang mga activation, wire, lift at gate result |
 | `rust-anything setup` / `doctor` / `mcp` | I-set up para sa agents, suriin ang runtimes at patakbuhin ang MCP server |
 

@@ -13,6 +13,8 @@ rust-anything bench <crate>
 
 Follow the verdict. Do not ship a port that makes callers slower without saying so.
 
+`bench` saves its rows in `.rust-anything/last-bench.json`, stamped with the port version. A budget in the crate's `gate-settings.json` (`{"budgets": {"slugify": {"max_times_original": 1.5}}}`) then makes `gate` fail when the port is slower than allowed. See [Gate](/docs/concepts/gate#budgets).
+
 ## Why a port can be slower
 
 A port called once per item pays the bridge once per item. What decides it:
