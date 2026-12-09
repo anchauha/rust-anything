@@ -81,13 +81,127 @@ pub(crate) fn unsupported_shadow_advice(crate_dir: &Path, manifest: &Manifest) -
     manual_switch_advice(crate_dir, manifest)
 }
 
+/// The environment variable that names the file a TS or Python shadow appends each mismatching
+/// call to, one JSON line in `record --inputs` format with what each side gave. `fuzz --journal`
+/// reads it back.
+pub const JOURNAL_ENV: &str = "RUST_ANYTHING_SHADOW_JOURNAL";
+
+/// How a TS or Python shadow mirrors calls: which, how many and until when.
+#[derive(Debug, Default, Clone)]
+pub struct Mirror {
+    /// The share of calls compared, above 0 and at most 1; every call when `None`.
+    pub sample: Option<f64>,
+    /// Compare until the end of this UTC day (`YYYY-MM-DD`); after it the original runs alone.
+    pub until: Option<String>,
+    /// Exports and classes with side effects: the original runs alone, the port is never called.
+    pub side_effects: Vec<String>,
+}
+
+impl Mirror {
+    fn is_default(&self) -> bool {
+        self.sample.is_none() && self.until.is_none() && self.side_effects.is_empty()
+    }
+
+    fn sample(&self) -> Result<f64> {
+        let sample = self.sample.unwrap_or(1.0);
+        anyhow::ensure!(
+            sample.is_finite() && sample > 0.0 && sample <= 1.0,
+            "`--sample` is the share of calls to compare: above 0 and at most 1, not {sample}"
+        );
+        Ok(sample)
+    }
+
+    /// The first second after the `until` day, UTC.
+    fn until_secs(&self) -> Result<Option<i64>> {
+        self.until.as_deref().map(end_of_day).transpose()
+    }
+
+    fn check_names(&self, manifest: &Manifest) -> Result<()> {
+        let known: Vec<&str> = manifest
+            .exports
+            .iter()
+            .map(|f| f.name.as_str())
+            .chain(manifest.classes.iter().map(|c| c.name.as_str()))
+            .collect();
+        for name in &self.side_effects {
+            anyhow::ensure!(
+                known.contains(&name.as_str()),
+                "`--side-effects {name}`: no ported function or class is called `{name}` (ported: {})",
+                known.join(", ")
+            );
+        }
+        Ok(())
+    }
+}
+
+/// The first second after the UTC day `date` (`YYYY-MM-DD`), as seconds since 1970.
+fn end_of_day(date: &str) -> Result<i64> {
+    let bad = || anyhow::anyhow!("`--until {date}`: write the last day to compare as YYYY-MM-DD");
+    let mut parts = date.split('-');
+    let (Some(y), Some(m), Some(d), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(bad());
+    };
+    if y.len() != 4 || m.len() != 2 || d.len() != 2 {
+        return Err(bad());
+    }
+    let (y, m, d): (i64, i64, i64) = (
+        y.parse().map_err(|_| bad())?,
+        m.parse().map_err(|_| bad())?,
+        d.parse().map_err(|_| bad())?,
+    );
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let days_in = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    if !(1..=12).contains(&m) || d < 1 || d > days_in[(m - 1) as usize] {
+        return Err(bad());
+    }
+    let (y, mp) = if m <= 2 { (y - 1, m + 9) } else { (y, m - 3) };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Ok((era * 146_097 + doe - 719_468 + 1) * 86_400)
+}
+
 pub fn shadow(crate_dir: &Path, out: Option<&Path>) -> Result<ShadowOutcome> {
+    shadow_with(crate_dir, out, &Mirror::default())
+}
+
+/// [`shadow`], mirroring calls as `mirror` says (TS/JS and Python).
+pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Result<ShadowOutcome> {
     let manifest = Manifest::load(crate_dir)?;
     let crate_dir = crate_dir
         .canonical()
         .with_context(|| format!("resolving {}", crate_dir.display()))?;
+    if !mirror.is_default() {
+        let ts = manifest.language == crate::lang::Lang::Ts
+            && manifest.kind != crate::bridge::Kind::CAbi;
+        anyhow::ensure!(
+            ts || manifest.language == crate::lang::Lang::Python,
+            "`--sample`, `--until` and `--side-effects` are read by the TS/JS and Python shadow \
+             modules only; a {} shadow compares every call",
+            manifest.language.name()
+        );
+        mirror.sample()?;
+        mirror.until_secs()?;
+        mirror.check_names(&manifest)?;
+    }
     if manifest.language == crate::lang::Lang::Python {
-        return shadow_python(&crate_dir, &manifest, out);
+        return shadow_python(&crate_dir, &manifest, out, mirror);
     }
     if manifest.kind == crate::bridge::Kind::CAbi {
         return shadow_c(&crate_dir, &manifest, out);
@@ -256,6 +370,26 @@ pub fn shadow(crate_dir: &Path, out: Option<&Path>) -> Result<ShadowOutcome> {
          \x20 }}\n\
          }}\n\
          const shadowStats = {{ calls: 0, mismatches: 0 }}\n\
+         // Which calls are compared: a share of them (`--sample`), until a day (`--until`), never the\n\
+         // exports with side effects (`--side-effects`), which the original runs alone.\n\
+         const mirror = {{ sample: {sample}, until: {until} as number | null, sideEffects: new Set<string>({side_effects}) }}\n\
+         function live(): boolean {{\n\
+         \x20 return mirror.until === null || Date.now() < mirror.until\n\
+         }}\n\
+         function compares(name: string): boolean {{\n\
+         \x20 if (mirror.sideEffects.has(name) || !live()) return false\n\
+         \x20 return mirror.sample >= 1 || Math.random() < mirror.sample\n\
+         }}\n\
+         // {journal_env} names a file each mismatching call is appended to, in `record --inputs`\n\
+         // format: `rust-anything fuzz --journal` turns the ones that reproduce into cases.\n\
+         const journalPath: string = (globalThis as any).process?.env?.{journal_env} ?? ''\n\
+         function journal(name: string, input: unknown, m: Mismatch): void {{\n\
+         \x20 if (!journalPath || name.includes('.') || name.includes(' ')) return\n\
+         \x20 try {{\n\
+         \x20   createRequire(import.meta.url)('node:fs').appendFileSync(journalPath, JSON.stringify({{ fn: name, args: input, expected: m.expected, actual: m.actual, at: new Date().toISOString() }}) + '\\n')\n\
+         \x20 }}\n\
+         \x20 catch {{}}\n\
+         }}\n\
          let report = (m: Mismatch): void => {{\n\
          \x20 if (shadowStats.mismatches <= 10) console.warn('[rust-anything] mismatch in', m.fn, JSON.stringify(encoded(m.args)), 'expected', JSON.stringify(m.expected), 'got', JSON.stringify(m.actual))\n\
          }}\n\
@@ -272,10 +406,12 @@ pub fn shadow(crate_dir: &Path, out: Option<&Path>) -> Result<ShadowOutcome> {
          \x20   return {{ $unencodable: (v as any)?.constructor?.name ?? typeof v, seq: ++unencodable }}\n\
          \x20 }}\n\
          }}\n\
-         function compare(name: string, args: unknown[], want: unknown, actual: unknown): void {{\n\
+         function compare(name: string, args: unknown[], want: unknown, actual: unknown, input?: unknown): void {{\n\
          \x20 if (!same(want, actual)) {{\n\
          \x20   shadowStats.mismatches++\n\
-         \x20   report({{ fn: name, args, expected: want, actual }})\n\
+         \x20   const m = {{ fn: name, args, expected: want, actual }}\n\
+         \x20   journal(name, input ?? encoded(args), m)\n\
+         \x20   report(m)\n\
          \x20 }}\n\
          }}\n\
          function check(name: string, args: unknown[], want: unknown, run: () => unknown): void {{\n\
@@ -344,9 +480,10 @@ pub fn shadow(crate_dir: &Path, out: Option<&Path>) -> Result<ShadowOutcome> {
          \x20 const first = ran(() => legacy(...args), true)\n\
          \x20 if (theirs && !(first.value && typeof (first.value as any).then === 'function')) {{\n\
          \x20   shadowStats.calls++\n\
+         \x20   const input = journalPath ? encoded(theirs) : undefined\n\
          \x20   const second = ran(() => native[name](...theirs!), false)\n\
          \x20   const view = (r: typeof first, after: unknown[]): unknown => ({{ ...(r.threw ? {{ error: thrownText(r.error) }} : {{ ok: encoded(r.value) }}), args_after: encoded(after), stdout: r.text }})\n\
-         \x20   compare(name, args, view(first, args), view(second, theirs))\n\
+         \x20   compare(name, args, view(first, args), view(second, theirs), input)\n\
          \x20 }}\n\
          \x20 if (first.threw) throw first.error\n\
          \x20 return first.value\n\
@@ -354,6 +491,7 @@ pub fn shadow(crate_dir: &Path, out: Option<&Path>) -> Result<ShadowOutcome> {
          function call(name: string, legacy: any, args: unknown[]): any {{\n\
          \x20 if (mode === 'old' || !native) return legacy(...args)\n\
          \x20 if (mode === 'new') return native[name](...args)\n\
+         \x20 if (!compares(name)) return legacy(...args)\n\
          \x20 if (effectful.has(name)) return callEffectful(name, legacy, args)\n\
          \x20 // The original's result is always what callers get; it runs first and may throw, and then\n\
          \x20 // Rust has to fail the same way (the message is compared), which is where a port that\n\
@@ -377,7 +515,7 @@ pub fn shadow(crate_dir: &Path, out: Option<&Path>) -> Result<ShadowOutcome> {
          \x20 check(name, args, {{ ok: encoded(expected) }}, () => native[name](...args))\n\
          \x20 return expected\n\
          }}\n\
-         return {{ mode, native, shadowStats, onMismatch, report: (m: Mismatch): void => report(m), encoded, thrown, check, call }}\n\
+         return {{ mode, native, shadowStats, onMismatch, report: (m: Mismatch): void => report(m), encoded, thrown, check, call, compares, live }}\n\
          }})()\n\
          export const shadowStats = {shadow_helper}.shadowStats\n\
          /** Replace the default reporter (console.warn for the first 10 mismatches). */\n\
@@ -393,6 +531,12 @@ pub fn shadow(crate_dir: &Path, out: Option<&Path>) -> Result<ShadowOutcome> {
                 .map(|f| f.name.as_str())
                 .collect::<Vec<_>>()
         )?,
+        sample = mirror.sample()?,
+        until = mirror
+            .until_secs()?
+            .map_or_else(|| "null".to_string(), |s| (s * 1000).to_string()),
+        side_effects = serde_json::to_string(&mirror.side_effects)?,
+        journal_env = JOURNAL_ENV,
         codec = CODEC_JS.trim().replace("const enc = (v, stack = [])", "const enc = (v: any, stack: any[] = []): any")
             .replace("const dec = (v)", "const dec = (v: any): any")
             .replace("const canon = (v, sort)", "const canon = (v: any, sort: boolean): any")
@@ -425,7 +569,7 @@ pub fn shadow(crate_dir: &Path, out: Option<&Path>) -> Result<ShadowOutcome> {
              \x20     return\n\
              \x20   }}\n\
              \x20   this.#legacy = new (legacy{i} as any).{name}(...args)\n\
-             \x20   if ({shadow_helper}.mode === 'old' || !{shadow_helper}.native) return\n\
+             \x20   if ({shadow_helper}.mode === 'old' || !{shadow_helper}.native || !{shadow_helper}.compares('{name}')) return\n\
              \x20   try {{\n\
              \x20     this.#native = new {shadow_helper}.native.{name}(...args)\n\
              \x20   }}\n\
@@ -436,7 +580,7 @@ pub fn shadow(crate_dir: &Path, out: Option<&Path>) -> Result<ShadowOutcome> {
              \x20 }}\n\
              {methods}             \x20 #call(method: string, args: unknown[]): any {{\n\
              \x20   if (!this.#legacy) return this.#native[method](...args)\n\
-             \x20   if (!this.#native) return this.#legacy[method](...args)\n\
+             \x20   if (!this.#native || !{shadow_helper}.live()) return this.#legacy[method](...args)\n\
              \x20   let expected: unknown\n\
              \x20   try {{\n\
              \x20     expected = this.#legacy[method](...args)\n\
@@ -574,6 +718,7 @@ fn shadow_python(
     crate_dir: &Path,
     manifest: &Manifest,
     out: Option<&Path>,
+    mirror: &Mirror,
 ) -> Result<ShadowOutcome> {
     let stem = manifest
         .crate_name
@@ -621,7 +766,7 @@ fn shadow_python(
         "\"\"\"Generated by rust-anything: runs the Python original and the Rust port side by side.\n\n\
          RUST_ANYTHING_MODE=old: original only. shadow (default): original result, Rust compared.\n\
          new: Rust only. Report mismatches with `on_mismatch`; counts are in `stats`.\n\"\"\"\n\
-         import contextlib\nimport copy\nimport importlib\nimport io\nimport json\nimport math\nimport os\nimport sys\nimport threading\n\n\
+         import contextlib\nimport copy\nimport importlib\nimport io\nimport json\nimport math\nimport os\nimport random\nimport sys\nimport threading\nimport time\n\n\
          _MODE = os.environ.get(\"RUST_ANYTHING_MODE\", \"shadow\")\n\
          _SOURCES = {sources}\n\
          _PACKAGE_DIR = {package_dir:?}\n{driver_helpers}\n\
@@ -637,10 +782,23 @@ fn shadow_python(
          def _snapshot(kwargs):\n    \"\"\"The keyword arguments as they are before the call, detached from what the call may change.\n\n    The shadow must never fail the caller's call: a value that cannot be encoded (an iterator that\n    raises, a structure too deep) is named by its type instead.\n    \"\"\"\n    if not kwargs:\n        return None\n    return {{key: _encoded(value) for key, value in kwargs.items()}}\n\n\n\
          def _encoded(value):\n    try:\n        return enc(value)\n    except (KeyboardInterrupt, SystemExit):\n        raise\n    except BaseException:  # noqa: BLE001\n        return {{\"$unencodable\": type(value).__name__}}\n\n\n\
          def _entry(name, args, snapshot, expected, actual):\n    \"\"\"One mismatch report; the keyword arguments of the call are in it when it had any.\"\"\"\n    entry = {{\"fn\": name, \"args\": args, \"expected\": expected, \"actual\": actual}}\n    if snapshot:\n        entry[\"kwargs\"] = snapshot\n    return entry\n\n\n\
+         # Which calls are compared: a share of them (`--sample`), until a day (`--until`), never the\n\
+         # exports with side effects (`--side-effects`), which the original runs alone.\n\
+         _SAMPLE = {sample}\n_UNTIL = {until}\n_SIDE_EFFECTS = {side_effects}\n\n\n\
+         def _live():\n    return _UNTIL is None or time.time() < _UNTIL\n\n\n\
+         def _compares(name):\n    if name in _SIDE_EFFECTS or not _live():\n        return False\n    return _SAMPLE >= 1 or random.random() < _SAMPLE\n\n\n\
+         # {journal_env} names a file each mismatching call is appended to, in `record --inputs`\n\
+         # format: `rust-anything fuzz --journal` turns the ones that reproduce into cases.\n\
+         _JOURNAL = os.environ.get(\"{journal_env}\") or None\n_journal_lock = threading.Lock()\n\n\n\
+         def _journal(name, args, kwargs, expected, actual):\n    if not _JOURNAL or \".\" in name or \" \" in name:\n        return\n\
+         \x20   entry = {{\"fn\": name, \"args\": args, \"expected\": expected, \"actual\": actual, \"at\": time.strftime(\"%Y-%m-%dT%H:%M:%SZ\", time.gmtime())}}\n\
+         \x20   if kwargs:\n        entry[\"kwargs\"] = kwargs\n\
+         \x20   try:\n        line = json.dumps(entry, ensure_ascii=False)\n        with _journal_lock, open(_JOURNAL, \"a\", encoding=\"utf-8\") as f:\n            f.write(line + \"\\n\")\n\
+         \x20   except Exception:  # noqa: BLE001\n        pass\n\n\n\
          def _check(name, args, snapshot, expected, run, raised=None):\n    stats[\"calls\"] += 1\n    try:\n        actual = {{\"ok\": enc(run())}}\n\
          \x20   except (KeyboardInterrupt, SystemExit):\n        raise\n    except BaseException as e:  # noqa: BLE001\n        actual = {{\"error\": error_text(e)}}\n\
          \x20   want = {{\"error\": error_text(raised)}} if raised is not None else {{\"ok\": _encoded(expected)}}\n    if canon(want, False) != canon(actual, False):\n\
-         \x20       stats[\"mismatches\"] += 1\n        _report(_entry(name, args, snapshot, want, actual))\n\n\n\
+         \x20       stats[\"mismatches\"] += 1\n        if _JOURNAL:\n            _journal(name, [_encoded(a) for a in args], snapshot, want, actual)\n        _report(_entry(name, args, snapshot, want, actual))\n\n\n\
          _EFFECTFUL = {effectful}\n\n\n\
          _local = threading.local()\n_lock = threading.Lock()\n_stdout = {{\"proxy\": None, \"users\": 0}}\n\n\n\
          class _Stdout:\n    def __init__(self, real):\n        self._real = real\n\n\
@@ -657,13 +815,14 @@ fn shadow_python(
          \x20   except (KeyboardInterrupt, SystemExit):\n        raise\n    except BaseException as e:  # noqa: BLE001\n        raised = e\n\
          \x20   if printed.empty:\n        stats[\"uncompared_empty_writes\"] = stats.get(\"uncompared_empty_writes\", 0) + 1\n        if stats[\"uncompared_empty_writes\"] <= 10:\n            try:\n                print(\"[rust-anything] empty write not compared in\", name, file=sys.stderr)\n            except Exception:  # noqa: BLE001\n                pass\n\
          \x20   if theirs is not None:\n        stats[\"calls\"] += 1\n        want = {{\"error\": error_text(raised)}} if raised is not None else {{\"ok\": _encoded(expected)}}\n\
-         \x20       want[\"args_after\"], want[\"stdout\"] = [_encoded(a) for a in args], printed.getvalue()\n        held = io.StringIO()\n        try:\n            with _printed(held, False):\n                got = {{\"ok\": enc(getattr(_native, name)(*theirs[0], **theirs[1]))}}\n\
+         \x20       want[\"args_after\"], want[\"stdout\"] = [_encoded(a) for a in args], printed.getvalue()\n\
+         \x20       before = ([_encoded(a) for a in theirs[0]], _snapshot(theirs[1])) if _JOURNAL else None\n        held = io.StringIO()\n        try:\n            with _printed(held, False):\n                got = {{\"ok\": enc(getattr(_native, name)(*theirs[0], **theirs[1]))}}\n\
          \x20       except (KeyboardInterrupt, SystemExit):\n            raise\n        except BaseException as e:  # noqa: BLE001\n            got = {{\"error\": error_text(e)}}\n\
          \x20       got[\"args_after\"], got[\"stdout\"] = [_encoded(a) for a in theirs[0]], held.getvalue()\n\
-         \x20       if canon(want, False) != canon(got, False):\n            stats[\"mismatches\"] += 1\n            _report(_entry(name, list(args), _snapshot(kwargs), want, got))\n\
+         \x20       if canon(want, False) != canon(got, False):\n            stats[\"mismatches\"] += 1\n            if before is not None:\n                _journal(name, before[0], before[1], want, got)\n            _report(_entry(name, list(args), _snapshot(kwargs), want, got))\n\
          \x20   if raised is not None:\n        raise raised\n    return expected\n\n\n\
          def _call(module, name, args, kwargs):\n    legacy = getattr(_legacy[module], name)\n    if _native is None:\n        return legacy(*args, **kwargs)\n\
-         \x20   if _MODE == \"new\":\n        return getattr(_native, name)(*args, **kwargs)\n    if name in _EFFECTFUL:\n        return _call_effectful(module, name, args, kwargs)\n    snapshot = _snapshot(kwargs)\n    try:\n        expected = legacy(*args, **kwargs)\n\
+         \x20   if _MODE == \"new\":\n        return getattr(_native, name)(*args, **kwargs)\n    if not _compares(name):\n        return legacy(*args, **kwargs)\n    if name in _EFFECTFUL:\n        return _call_effectful(module, name, args, kwargs)\n    snapshot = _snapshot(kwargs)\n    try:\n        expected = legacy(*args, **kwargs)\n\
          \x20   except (KeyboardInterrupt, SystemExit):\n        raise\n    except BaseException as e:  # noqa: BLE001\n\
          \x20       # The original raised: callers get that, and Rust has to raise the same.\n\
          \x20       _check(name, list(args), snapshot, None, lambda: getattr(_native, name)(*args, **kwargs), e)\n        raise\n\
@@ -671,6 +830,24 @@ fn shadow_python(
         sources = sources,
         package_dir = crate_dir.join("python").to_string_lossy(),
         effectful = effectful_names,
+        sample = mirror.sample()?,
+        until = mirror
+            .until_secs()?
+            .map_or_else(|| "None".to_string(), |s| s.to_string()),
+        side_effects = if mirror.side_effects.is_empty() {
+            "frozenset()".to_string()
+        } else {
+            format!(
+                "frozenset({{{}}})",
+                mirror
+                    .side_effects
+                    .iter()
+                    .map(|n| format!("{n:?}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        },
+        journal_env = JOURNAL_ENV,
         lib = manifest.lib_name(),
         driver_helpers = py_helpers(),
     );
@@ -696,11 +873,11 @@ fn shadow_python(
             "\n\nclass {name}:\n    \"\"\"A Python instance and a Rust instance side by side; callers get the Python results.\"\"\"\n\n\
              \x20   def __init__(self, *args, **kwargs):\n        self._legacy = None\n        self._native = None\n\
              \x20       if _MODE == \"new\" and _native is not None:\n            self._native = _native.{name}(*args, **kwargs)\n            return\n\
-             \x20       snapshot = _snapshot(kwargs)\n        self._legacy = getattr(_legacy[{m}], {name:?})(*args, **kwargs)\n        if _native is None or _MODE == \"old\":\n            return\n\
+             \x20       snapshot = _snapshot(kwargs)\n        self._legacy = getattr(_legacy[{m}], {name:?})(*args, **kwargs)\n        if _native is None or _MODE == \"old\" or not _compares({name:?}):\n            return\n\
              \x20       try:\n            self._native = _native.{name}(*args, **kwargs)\n        except (KeyboardInterrupt, SystemExit):\n            raise\n        except BaseException as e:  # noqa: BLE001\n\
              \x20           stats[\"mismatches\"] += 1\n            _report(_entry(\"{name} constructor\", list(args), snapshot, {{\"ok\": True}}, {{\"error\": error_text(e)}}))\n\n\
              \x20   def _call(self, method, args, kwargs):\n        if self._legacy is None:\n            return getattr(self._native, method)(*args, **kwargs)\n\
-             \x20       if self._native is None:\n            return getattr(self._legacy, method)(*args, **kwargs)\n\
+             \x20       if self._native is None or not _live():\n            return getattr(self._legacy, method)(*args, **kwargs)\n\
              \x20       snapshot = _snapshot(kwargs)\n        try:\n            expected = getattr(self._legacy, method)(*args, **kwargs)\n\
              \x20       except (KeyboardInterrupt, SystemExit):\n            raise\n        except BaseException as e:  # noqa: BLE001\n\
              \x20           _check(f\"{name}.{{method}}\", list(args), snapshot, None, lambda: getattr(self._native, method)(*args, **kwargs), e)\n            raise\n\
@@ -877,19 +1054,40 @@ mod tests {
     }
 
     fn python_shadow(name: &str, source: &str, stand_in: &str, script: &str) -> serde_json::Value {
+        python_mirror(
+            name,
+            source,
+            stand_in,
+            script,
+            &super::Mirror::default(),
+            None,
+        )
+    }
+
+    fn python_mirror(
+        name: &str,
+        source: &str,
+        stand_in: &str,
+        script: &str,
+        mirror: &super::Mirror,
+        journal: Option<&Path>,
+    ) -> serde_json::Value {
         let python = python().expect("python3");
         let (root, crate_dir) = bridged(name, "orig.py", source);
         let package = crate_dir.join("python/orig_rs");
         std::fs::create_dir_all(&package).unwrap();
         std::fs::write(package.join("__init__.py"), stand_in).unwrap();
-        let shadow = super::shadow(&crate_dir, None).unwrap();
-        let out = std::process::Command::new(python)
-            .args(["-c", script])
+        let shadow = super::shadow_with(&crate_dir, None, mirror).unwrap();
+        let mut cmd = std::process::Command::new(python);
+        cmd.args(["-c", script])
             .arg(shadow.path.parent().unwrap())
             .env("PYTHONDONTWRITEBYTECODE", "1")
             .env_remove("RUST_ANYTHING_MODE")
-            .output()
-            .unwrap();
+            .env_remove(super::JOURNAL_ENV);
+        if let Some(journal) = journal {
+            cmd.env(super::JOURNAL_ENV, journal);
+        }
+        let out = cmd.output().unwrap();
         assert!(
             out.status.success(),
             "{}",
@@ -1189,6 +1387,200 @@ mod tests {
             refused.starts_with(&format!("creating {}: ", notes.display())),
             "{refused}"
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+    #[test]
+    fn until_is_the_first_second_after_that_utc_day() {
+        assert_eq!(super::end_of_day("1970-01-01").unwrap(), 86_400);
+        assert_eq!(super::end_of_day("2000-02-29").unwrap(), 951_868_800);
+        assert_eq!(super::end_of_day("2026-12-31").unwrap(), 1_798_761_600);
+        for bad in [
+            "2026-02-29",
+            "2026-13-01",
+            "2026-1-01",
+            "26-01-01",
+            "2026-01-01T00",
+            "soon",
+        ] {
+            assert!(super::end_of_day(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_mirror_is_checked_before_anything_is_written() {
+        let source = "def shout(s):\n    return s.upper()\n";
+        let (root, crate_dir) = bridged("mirror-checks", "shout.py", source);
+        let refused = |mirror: super::Mirror| {
+            super::shadow_with(&crate_dir, None, &mirror)
+                .unwrap_err()
+                .to_string()
+        };
+        let sample = refused(super::Mirror {
+            sample: Some(0.0),
+            ..Default::default()
+        });
+        assert!(sample.contains("above 0 and at most 1"), "{sample}");
+        let until = refused(super::Mirror {
+            until: Some("2026-02-30".into()),
+            ..Default::default()
+        });
+        assert!(until.contains("YYYY-MM-DD"), "{until}");
+        let named = refused(super::Mirror {
+            side_effects: vec!["save".into()],
+            ..Default::default()
+        });
+        assert!(
+            named.contains("no ported function or class is called `save`"),
+            "{named}"
+        );
+        assert!(!crate_dir.join("shadow").exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn python_shadow_journals_mismatches_and_leaves_side_effects_and_expired_calls_alone() {
+        if python().is_none() {
+            return;
+        }
+        let source = "def shout(s, end=\"!\"):\n    return s.upper() + end\n\n\n\
+                      def save(s):\n    return len(s)\n";
+        let stand_in = "calls = []\n\n\ndef shout(s, end=\"!\"):\n    calls.append(\"shout\")\n    return s + end\n\n\n\
+                        def save(s):\n    calls.append(\"save\")\n    return 0\n";
+        let script = "import json, sys\n\
+                      sys.path.insert(0, sys.argv[1])\n\
+                      import orig_shadow as s\n\
+                      s.on_mismatch(lambda m: None)\n\
+                      out = [s.shout(\"a\"), s.shout(\"b\", end=\"?\"), s.save(\"abc\")]\n\
+                      print(json.dumps({\"out\": out, \"stats\": s.stats, \"native\": s._native.calls}))\n";
+        let dir =
+            std::env::temp_dir().join(format!("rust-anything-journal-py-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let journal = dir.join("mismatches.jsonl");
+        let mirror = super::Mirror {
+            side_effects: vec!["save".into()],
+            ..Default::default()
+        };
+        let out = python_mirror("journal", source, stand_in, script, &mirror, Some(&journal));
+        assert_eq!(out["out"], serde_json::json!(["A!", "B?", 3]), "{out}");
+        assert_eq!(
+            out["native"],
+            serde_json::json!(["shout", "shout"]),
+            "{out}"
+        );
+        let lines: Vec<serde_json::Value> = std::fs::read_to_string(&journal)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[0]["fn"], "shout");
+        assert_eq!(lines[0]["args"], serde_json::json!(["a"]));
+        assert_eq!(lines[0]["expected"], serde_json::json!({ "ok": "A!" }));
+        assert_eq!(lines[0]["actual"], serde_json::json!({ "ok": "a!" }));
+        assert_eq!(lines[1]["kwargs"], serde_json::json!({ "end": "?" }));
+
+        let expired = super::Mirror {
+            until: Some("2000-01-01".into()),
+            ..Default::default()
+        };
+        let _ = std::fs::remove_file(&journal);
+        let out = python_mirror(
+            "expired",
+            source,
+            stand_in,
+            script,
+            &expired,
+            Some(&journal),
+        );
+        assert_eq!(out["native"], serde_json::json!([]), "{out}");
+        assert!(!journal.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn typescript_shadow_journals_mismatches_and_leaves_side_effects_and_expired_calls_alone() {
+        if !std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return;
+        }
+        let source = "export function shout(s: string): string { return s.toUpperCase() + '!' }\n\
+                      export function save(s: string): number { return s.length }\n\
+                      export class Counter {\n  private n = 0\n  add(k: number): number { this.n += k; return this.n }\n}\n";
+        let (root, crate_dir) = bridged("journal-ts", "loud.ts", source);
+        std::fs::write(
+            crate_dir.join("index.cjs"),
+            "const calls = []\nexports.calls = calls\n\
+             exports.shout = (s) => { calls.push('shout'); return s + '!' }\n\
+             exports.save = (s) => { calls.push('save'); return 0 }\n\
+             exports.Counter = class { constructor() { calls.push('Counter'); this.n = 0 } add(k) { this.n += 2 * k; return this.n } }\n",
+        )
+        .unwrap();
+        let journal = root.join("mismatches.jsonl");
+        let run = |mirror: &super::Mirror| {
+            let out = root.join("shadow").join("loud.shadow.ts");
+            let _ = std::fs::remove_file(&out);
+            let shadow = super::shadow_with(&crate_dir, Some(&out), mirror).unwrap();
+            let out = std::process::Command::new("node")
+                .args(["--no-warnings", "--input-type=module", "-e"])
+                .arg(
+                    "import { pathToFileURL } from 'node:url'\n\
+                     import { createRequire } from 'node:module'\n\
+                     const s = await import(pathToFileURL(process.argv[1]).href)\n\
+                     s.onMismatch(() => {})\n\
+                     const c = new s.Counter()\n\
+                     const out = [s.shout('a'), s.save('abc'), c.add(1)]\n\
+                     const native = createRequire(import.meta.url)(process.argv[2]).calls\n\
+                     console.log(JSON.stringify({ out, stats: s.shadowStats, native }))",
+                )
+                .arg(&shadow.path)
+                .arg(crate_dir.join("index.cjs"))
+                .current_dir(&root)
+                .env_remove("RUST_ANYTHING_MODE")
+                .env(super::JOURNAL_ENV, &journal)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+        };
+        let mirror = super::Mirror {
+            side_effects: vec!["save".into()],
+            ..Default::default()
+        };
+        let out = run(&mirror);
+        assert_eq!(out["out"], serde_json::json!(["A!", 3, 1]), "{out}");
+        assert_eq!(
+            out["native"],
+            serde_json::json!(["Counter", "shout"]),
+            "{out}"
+        );
+        assert_eq!(out["stats"]["mismatches"], 2, "{out}");
+        let lines: Vec<serde_json::Value> = std::fs::read_to_string(&journal)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 1, "class calls are not journaled: {lines:?}");
+        assert_eq!(lines[0]["fn"], "shout");
+        assert_eq!(lines[0]["args"], serde_json::json!(["a"]));
+        assert_eq!(lines[0]["actual"], serde_json::json!({ "ok": "a!" }));
+
+        std::fs::remove_file(&journal).unwrap();
+        let expired = super::Mirror {
+            until: Some("2000-01-01".into()),
+            ..Default::default()
+        };
+        let out = run(&expired);
+        assert_eq!(out["out"], serde_json::json!(["A!", 3, 1]), "{out}");
+        assert_eq!(out["native"], serde_json::json!([]), "{out}");
+        assert!(!journal.exists());
         let _ = std::fs::remove_dir_all(root);
     }
 }

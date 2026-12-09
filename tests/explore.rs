@@ -187,6 +187,7 @@ fn fuzz_once(p: &Project, seed: u64, explore: Bounds) -> fuzz::FuzzOutcome {
         sandbox: false,
         generator: None,
         explore,
+        journal: None,
     })
     .unwrap()
 }

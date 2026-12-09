@@ -86,6 +86,7 @@ fn unbuilt_ts_napi_crate_reports_run_build_first() {
         sandbox: false,
         generator: None,
         explore: Default::default(),
+        journal: None,
     })
     .unwrap_err();
     assert_eq!(fuzz_err.to_string(), expected);
@@ -527,6 +528,7 @@ fn a_fuzz_run_that_compared_nothing_is_not_reported_as_a_pass() {
             sandbox: false,
             generator: None,
             explore: Default::default(),
+            journal: None,
         })
     };
     // Nothing is kept, so the same seed finds the same fresh cases, and they are all new.

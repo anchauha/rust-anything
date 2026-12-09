@@ -347,6 +347,12 @@ enum Cmd {
         /// The longest call sequence state exploration follows.
         #[arg(long, value_name = "N", default_value_t = 8)]
         explore_depth: usize,
+        /// Replay the calls a shadow module journaled (the file `RUST_ANYTHING_SHADOW_JOURNAL`
+        /// named) in place of generated inputs. Each call runs twice through the original and is
+        /// compared only when both answers agree; `--keep` appends the ones the port still gets
+        /// wrong. The journal holds real inputs: keep it where such data may be kept.
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["generator", "seed", "time"])]
+        journal: Option<PathBuf>,
         /// Print the machine-readable report as JSON.
         #[arg(long)]
         json: bool,
@@ -520,6 +526,18 @@ enum Cmd {
         /// Kotlin. PHP, C#, PowerShell and Swift have no shadow module yet and stop with an error.
         #[arg(long, short)]
         out: Option<PathBuf>,
+        /// TS/JS and Python: compare this share of calls (above 0, at most 1); the rest run the
+        /// original alone. Every call when omitted.
+        #[arg(long, value_name = "SHARE")]
+        sample: Option<f64>,
+        /// TS/JS and Python: compare until the end of this UTC day (YYYY-MM-DD); after it the
+        /// original runs alone, so a forgotten shadow stops costing calls.
+        #[arg(long, value_name = "YYYY-MM-DD")]
+        until: Option<String>,
+        /// TS/JS and Python: exports or classes with side effects (writes, sends, charges). The
+        /// original runs alone for them and the port is never called, so nothing happens twice.
+        #[arg(long, value_name = "NAME", value_delimiter = ',')]
+        side_effects: Vec<String>,
     },
     /// 5. Check the definition of done for a port.
     Gate {
@@ -2068,6 +2086,7 @@ fn run() -> Result<ExitCode> {
             generator,
             explore_states,
             explore_depth,
+            journal,
             json,
             node_args,
         } => {
@@ -2099,9 +2118,14 @@ fn run() -> Result<ExitCode> {
                     states: explore_states,
                     depth: explore_depth,
                 },
+                journal: journal.as_deref(),
             })?;
             if json {
                 say!("{}", serde_json::to_string_pretty(&f)?);
+            } else if let Some(lines) = rust_anything::fuzz::journal_lines(&f) {
+                for line in lines.iter().chain(&fuzz_mismatch_lines(&f)) {
+                    say!("{line}");
+                }
             } else {
                 say!("Seed {} (replay with --seed {})", f.seed, f.seed);
                 let rounds = format!("{} round{}", f.rounds, if f.rounds == 1 { "" } else { "s" });
@@ -2488,8 +2512,22 @@ fn run() -> Result<ExitCode> {
                 );
             }
         }
-        Cmd::Shadow { crate_dir, out } => {
-            let outcome = shadow::shadow(&crate_dir, out.as_deref())?;
+        Cmd::Shadow {
+            crate_dir,
+            out,
+            sample,
+            until,
+            side_effects,
+        } => {
+            let outcome = shadow::shadow_with(
+                &crate_dir,
+                out.as_deref(),
+                &shadow::Mirror {
+                    sample,
+                    until,
+                    side_effects,
+                },
+            )?;
             say!(
                 "Wrote {} ({})",
                 outcome.path.display(),
@@ -2515,6 +2553,11 @@ fn run() -> Result<ExitCode> {
             } else {
                 say!(
                     "Import it in place of the original. RUST_ANYTHING_MODE=old|shadow|new switches at runtime."
+                );
+                say!(
+                    "{}=<file> appends each mismatching call to <file>; `rust-anything fuzz {} --journal <file> --keep` turns the ones that reproduce into cases.",
+                    shadow::JOURNAL_ENV,
+                    rust_anything::app::cli_path(&crate_dir)
                 );
             }
         }
@@ -3537,6 +3580,7 @@ mod tests {
             recording: Path::new("cases.jsonl").to_path_buf(),
             dropped: 0,
             explored: 0,
+            journal: None,
         }
         };
         let lines = fuzz_mismatch_lines(&outcome(20, 49));
