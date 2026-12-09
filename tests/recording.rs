@@ -279,11 +279,57 @@ fn records_the_calls_a_python_test_suite_makes() {
     std::fs::remove_dir_all(&root).unwrap();
     assert!(printed.contains("Captured 3 calls"), "{printed}");
     assert!(
-        inputs.contains(r#"{"fn": "twice", "args": [21]}"#),
+        inputs.contains(r#"{"fn": "twice", "args": [21], "from": {"source": "tests""#),
         "{inputs}"
     );
     assert!(inputs.contains(r#""args": [1.5]"#), "{inputs}");
     assert!(inputs.contains(r#"{"$num": "NaN"}"#), "{inputs}");
+}
+
+#[test]
+fn records_the_calls_a_ruby_test_suite_makes_with_their_test_and_line() {
+    if !common::have_ruby_3() {
+        return;
+    }
+    let root = project(
+        "rb",
+        &[
+            ("textkit.gemspec", ""),
+            (
+                "lib/textkit.rb",
+                "module Textkit\n  def self.tag(s, times = 1, sep: \"-\")\n    \"#{s}#{sep}#{times}\"\n  end\n\n  def self.add(a, b)\n    a + b\n  end\nend\n",
+            ),
+            (
+                "test/textkit_test.rb",
+                "require_relative \"../lib/textkit\"\n\ndef test_tag\n  Textkit.tag(\"hi\", 2, sep: \"?\")\nend\n\ntest_tag\nTextkit.add(1, 2)\nTextkit.add(1, 2)\nTextkit.add(Object.new, 2) rescue nil\n",
+            ),
+        ],
+    );
+    let (printed, inputs) = from_tests(&root, "lib/textkit.rb", &["ruby", "test/textkit_test.rb"]);
+    let cases = std::fs::read_to_string(root.join("port").join("cases.jsonl")).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert!(printed.contains("Captured 2 calls"), "{printed}");
+    let lines: Vec<serde_json::Value> = inputs
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let tag = lines.iter().find(|l| l["fn"] == "tag").unwrap();
+    assert_eq!(tag["args"], serde_json::json!(["hi", 2]));
+    assert_eq!(tag["kwargs"], serde_json::json!({ "sep": "?" }));
+    assert_eq!(tag["from"]["file"], "test/textkit_test.rb");
+    assert_eq!(tag["from"]["line"], 4);
+    assert!(
+        tag["from"]["test"]
+            .as_str()
+            .is_some_and(|t| t.ends_with("test_tag")),
+        "{inputs}"
+    );
+    let add = lines.iter().find(|l| l["fn"] == "add").unwrap();
+    assert_eq!(add["from"]["line"], 8);
+    assert!(
+        cases.contains(r#""ok":"hi?2","post":true,"from":{"source":"tests""#),
+        "{cases}"
+    );
 }
 
 #[test]
@@ -327,11 +373,11 @@ fn records_python_test_calls_that_pass_arguments_by_keyword() {
     // A keyword-only argument, and one passed by name after a skipped default.
     assert!(printed.contains("Captured 3 calls"), "{printed}");
     assert!(
-        inputs.contains(r#"{"fn": "scale", "args": [3], "kwargs": {"by": 10}}"#),
+        inputs.contains(r#"{"fn": "scale", "args": [3], "kwargs": {"by": 10}, "from""#),
         "{inputs}"
     );
     assert!(
-        inputs.contains(r#"{"fn": "pad", "args": ["a"], "kwargs": {"fill": "*"}}"#),
+        inputs.contains(r#"{"fn": "pad", "args": ["a"], "kwargs": {"fill": "*"}, "from""#),
         "{inputs}"
     );
 }
@@ -444,10 +490,15 @@ fn records_the_calls_a_js_test_suite_makes_and_restores_the_source() {
     );
     assert!(printed.contains("not captured: unwrapped"), "{printed}");
     assert!(
-        inputs.contains(r#"{"fn":"label","args":[{"$num":"-0"}]}"#),
+        inputs.contains(
+            r#"{"fn":"label","args":[{"$num":"-0"}],"from":{"source":"tests","file":"test.ts","line":2}}"#
+        ),
         "{inputs}"
     );
-    assert!(inputs.contains(r#"{"fn":"label","args":[7]}"#), "{inputs}");
+    assert!(
+        inputs.contains(r#"{"fn":"label","args":[7],"from""#),
+        "{inputs}"
+    );
 }
 
 #[test]
@@ -499,6 +550,10 @@ fn js_test_calls_are_captured_with_the_codec_record_uses() {
     let cases = std::fs::read_to_string(root.join("port").join("cases.jsonl"))
         .unwrap()
         .replace(r#","post":true"#, "");
+    let cases = regex::Regex::new(r#","from":\{[^{}]*\}"#)
+        .unwrap()
+        .replace_all(&cases, "")
+        .into_owned();
     std::fs::remove_dir_all(&root).unwrap();
     // Values `dec` cannot give back (a function, symbol, cycle, Error, URL, ArrayBuffer,
     // boxed string, or anything with `toJSON`, also nested) leave their call out; functions of

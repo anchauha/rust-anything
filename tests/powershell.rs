@@ -317,7 +317,10 @@ fn a_module_records_diffs_gates_and_switches_on() {
         r#"{"fn":"Test-Equal","args":["Hello","hELLO"],"ok":true}"#,
         r#"{"fn":"ConvertTo-Slug","args":["Hello, World",{"$undefined":true},8],"ok":"hello-wo"}"#,
     ] {
-        assert!(cases.lines().any(|l| l == line), "{line}\n{cases}");
+        assert!(
+            common::without_sources(&cases).lines().any(|l| l == line),
+            "{line}\n{cases}"
+        );
     }
     assert!(
         cases.contains(
@@ -476,7 +479,7 @@ fn a_call_the_recording_did_not_load_fails_it_and_a_thrown_one_records() {
     let cases_path = dir.join("cases.jsonl");
     let cases = std::fs::read_to_string(&cases_path).unwrap();
     assert!(
-        cases
+        common::without_sources(&cases)
             .lines()
             .any(|l| l == r#"{"fn":"Get-Total","args":[3],"ok":18}"#),
         "{cases}"

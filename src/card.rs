@@ -948,6 +948,7 @@ mod tests {
             channel: "return".into(),
             path: Some("$[]".into()),
             kind: "value".into(),
+            cause: None,
             cases: 12,
             example: serde_json::Value::Null,
         }];

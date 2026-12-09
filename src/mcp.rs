@@ -1106,6 +1106,7 @@ fn tool_schemas() -> Value {
                 "fn": { "type": "array", "items": { "type": "string" }, "description": "Compare only the recorded cases of these functions or classes; `left_out` counts the rest. Leaves last-diff.json alone." },
                 "group": { "type": "string", "description": "Return the mismatches of one distinct difference, by the id in `groups`." },
                 "show": { "type": "integer", "description": "How many mismatches of `group` to return (default 5)." },
+                "all": { "type": "boolean", "description": "Return every mismatch, not only the first 20 (`groups` always count them all, each with its likely cause and one example)." },
             }, "required": ["crate"] },
         },
         {
@@ -1210,10 +1211,11 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "cases",
-            "description": "What a recording holds, per function or class: cases, how many threw and the errors thrown most, warnings for a function that mostly throws, and with `stats` the kinds of value each argument took (string, integer, float, boolean, null, array, object, or a marker such as `$utf16`, `$bigint`, `$date`), the items of array arguments, the kinds of result, the error classes and where markers appear. Read-only; use it instead of scripting over cases.jsonl.",
+            "description": "What a recording holds, per function or class: cases, how many threw and the errors thrown most, where the cases came from (`sources`: generated, inputs, tests, fuzz), warnings for a function that mostly throws, and with `stats` the kinds of value each argument took (string, integer, float, boolean, null, array, object, or a marker such as `$utf16`, `$bigint`, `$date`), the items of array arguments, the kinds of result, the error classes and where markers appear. Read-only; use it instead of scripting over cases.jsonl. With `minimize`, lists the cases that add nothing new (exact duplicates, and generated cases whose argument shapes and outcome another case has) without changing anything; `rust-anything cases --minimize --write` drops them.",
             "inputSchema": { "type": "object", "properties": {
                 "crate": crate_dir,
-                "stats": { "type": "boolean", "description": "Also count, per function, the kinds of each argument, the items of array arguments, the kinds of the results, the error classes and where codec markers appear." }
+                "stats": { "type": "boolean", "description": "Also count, per function, the kinds of each argument, the items of array arguments, the kinds of the results, the error classes and where codec markers appear." },
+                "minimize": { "type": "boolean", "description": "List the cases a minimized recording would drop, and why. Writes nothing." },
             }, "required": ["crate"] },
         },
         {
@@ -1933,7 +1935,9 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 Some(id) => Some(harness::group_examples(&d, id, show.unwrap_or(5))?),
                 None => None,
             };
-            harness::shown_only(&mut d);
+            if !opt_bool(args, "all")?.unwrap_or(false) {
+                harness::shown_only(&mut d);
+            }
             if let Some((_, examples)) = &picked {
                 d.mismatches = examples.clone();
             }
@@ -2066,16 +2070,25 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 strings("crates")?.into_iter().map(Into::into).collect();
             serde_json::to_value(crate::port_map::map(&path("repo")?, &crates)?)?
         }
+        "cases" if opt_bool(args, "minimize")?.unwrap_or(false) => {
+            serde_json::to_value(crate::cases::minimize(&path("crate")?, false)?)?
+        }
         "cases" => {
-            let cases = crate::cases::read(&path("crate")?)?;
-            let summaries = crate::cases::summaries(&cases);
+            let crate_dir = path("crate")?;
+            let cases = crate::cases::read(&crate_dir)?;
+            let mut summaries = crate::cases::summaries(&cases);
+            crate::cases::count_sources(
+                &mut summaries,
+                &cases,
+                crate::recording::sources_kept(&crate_dir),
+            );
             let mut report = json!({
                 "cases": cases.len(),
                 "warnings": crate::cases::throw_warnings(&summaries),
                 "functions": summaries,
             });
             if opt_bool(args, "stats")?.unwrap_or(false) {
-                report["stats"] = serde_json::to_value(crate::cases::stats(&cases))?;
+                report["stats"] = serde_json::to_value(crate::cases::stats(&cases, &summaries))?;
             }
             report
         }

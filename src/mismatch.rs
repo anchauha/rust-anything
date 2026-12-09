@@ -47,6 +47,11 @@ pub struct At {
     /// A few characters around the difference on each side, the differing one in `⟨⟩`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<Context>,
+    /// The likely cause, when the values show one: `float rounding`, `int vs float`, `number as
+    /// text`, `null vs undefined`, `undefined vs missing`, `whitespace`, `letter case`, `unicode`,
+    /// `error class` or `error message`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,13 +74,13 @@ impl At {
         }
     }
 
-    /// `return $.rest (value)`: where and what kind.
+    /// `return $.rest (value)`: where and what kind, and the likely cause when there is one.
     pub fn label(&self) -> String {
         let mut out = self.channel.clone();
         if let Some(path) = &self.path {
             out += &format!(" {path}");
         }
-        format!("{out} ({})", self.kind)
+        format!("{out} ({})", kind_text(&self.kind, self.cause.as_deref()))
     }
 
     /// `at return $.rest, char 3: expected "…ab⟨c⟩…", got "…ab⟨d⟩…"`, or the label and the
@@ -126,6 +131,58 @@ impl At {
             out += &format!(", length {e} expected, {a} got");
         }
         out
+    }
+}
+
+/// `value` or `value, float rounding`.
+fn kind_text(kind: &str, cause: Option<&str>) -> String {
+    match cause {
+        Some(cause) => format!("{kind}, {cause}"),
+        None => kind.to_string(),
+    }
+}
+
+fn is_undefined(v: &Value) -> bool {
+    v.as_object()
+        .is_some_and(|o| o.len() == 1 && o.contains_key("$undefined"))
+}
+
+/// Why two strings that differ might: only in whitespace, only in letter case, or at a character
+/// outside ASCII.
+fn string_cause(expected: &str, actual: &str) -> Option<&'static str> {
+    if expected.split_whitespace().eq(actual.split_whitespace()) {
+        return Some("whitespace");
+    }
+    if expected.to_lowercase() == actual.to_lowercase() {
+        return Some("letter case");
+    }
+    let (char, _) = first_difference(expected, actual);
+    let differs_outside_ascii = [expected, actual]
+        .iter()
+        .any(|text| text.chars().nth(char).is_some_and(|c| !c.is_ascii()));
+    differs_outside_ascii.then_some("unicode")
+}
+
+/// Why two different scalar values might differ: a float off in its last digits, an integer
+/// against the same float, a number against its text, or null against undefined.
+fn value_cause(expected: &Value, actual: &Value) -> Option<&'static str> {
+    match (expected, actual) {
+        (Value::Number(e), Value::Number(a)) => {
+            let (x, y) = (e.as_f64()?, a.as_f64()?);
+            if x == y {
+                return Some("int vs float");
+            }
+            let scale = x.abs().max(y.abs()).max(f64::MIN_POSITIVE);
+            ((x - y).abs() / scale <= 1e-9).then_some("float rounding")
+        }
+        (Value::Number(n), Value::String(t)) | (Value::String(t), Value::Number(n)) => {
+            let (number, text) = (n.as_f64()?, t.trim().parse::<f64>().ok()?);
+            (number == text).then_some("number as text")
+        }
+        (Value::Null, other) | (other, Value::Null) if is_undefined(other) => {
+            Some("null vs undefined")
+        }
+        _ => None,
     }
 }
 
@@ -295,6 +352,7 @@ fn walk(expected: &Value, actual: &Value, path: &str) -> Option<At> {
                 path: Some(path.to_string()),
                 expected_type: Some("string".into()),
                 actual_type: Some("string".into()),
+                cause: string_cause(e, a).map(str::to_string),
                 ..text_at("value", e, a)
             })
         }
@@ -307,6 +365,7 @@ fn walk(expected: &Value, actual: &Value, path: &str) -> Option<At> {
                             path: Some(key_path(path, k)),
                             kind: "missing key".into(),
                             expected_type: Some(type_name(ev).into()),
+                            cause: is_undefined(ev).then(|| "undefined vs missing".into()),
                             ..At::default()
                         });
                     }
@@ -322,6 +381,7 @@ fn walk(expected: &Value, actual: &Value, path: &str) -> Option<At> {
                     path: Some(key_path(path, k)),
                     kind: "extra key".into(),
                     actual_type: Some(type_name(av).into()),
+                    cause: is_undefined(av).then(|| "undefined vs missing".into()),
                     ..At::default()
                 });
             }
@@ -342,12 +402,16 @@ fn walk(expected: &Value, actual: &Value, path: &str) -> Option<At> {
             }
             Some(at("value"))
         }
-        _ if type_name(expected) != type_name(actual) => Some(at("type")),
+        _ if type_name(expected) != type_name(actual) => Some(At {
+            cause: value_cause(expected, actual).map(str::to_string),
+            ..at("type")
+        }),
         _ => Some(At {
             context: Some(Context {
                 expected: expected.to_string(),
                 actual: actual.to_string(),
             }),
+            cause: value_cause(expected, actual).map(str::to_string),
             ..at("value")
         }),
     }
@@ -534,6 +598,16 @@ fn locate_result(expected: &Value, actual: &Value) -> At {
         },
         (_, _, Some(e), Some(a)) => At {
             channel: "throw".into(),
+            cause: Some(
+                if expected.get("error_type").is_some()
+                    && expected.get("error_type") != actual.get("error_type")
+                {
+                    "error class"
+                } else {
+                    "error message"
+                }
+                .into(),
+            ),
             ..locate_in(e, a)
         },
         (Some(_), None, _, Some(_)) | (None, Some(_), Some(_), _) => At {
@@ -566,7 +640,43 @@ pub fn annotate(outcome: &mut DiffOutcome) {
     }
 }
 
-/// A difference many cases share: the same function, channel, path (indices dropped) and kind.
+/// Puts on each mismatch the `from` of the recorded case it is about: where that case came from
+/// (`generated` for a line without one, when the recording kept sources). Read from the crate's
+/// `cases.jsonl`; a mismatch whose case is not found is left as it is.
+pub fn attach_sources(mismatches: &mut [Value], crate_dir: &std::path::Path) {
+    if mismatches.is_empty() {
+        return;
+    }
+    let Ok(text) = std::fs::read_to_string(crate_dir.join(crate::harness::CASES)) else {
+        return;
+    };
+    let kept = crate::recording::sources_kept(crate_dir);
+    let mut sources: std::collections::HashMap<String, Option<Value>> = Default::default();
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        let Ok(case) = crate::harness::parse_deep(line) else {
+            continue;
+        };
+        for key in crate::fuzz::case_keys(&case) {
+            sources
+                .entry(key)
+                .or_insert_with(|| case.get(crate::recording::FROM).cloned());
+        }
+    }
+    for m in mismatches {
+        let key = crate::fuzz::key(&m["fn"], &m["args"]);
+        let from = match sources.get(&key) {
+            Some(Some(from)) => from.clone(),
+            Some(None) if kept => json!({ "source": "generated" }),
+            _ => continue,
+        };
+        if let Value::Object(map) = m {
+            map.insert(crate::recording::FROM.into(), from);
+        }
+    }
+}
+
+/// A difference many cases share: the same function, channel, path (indices dropped), kind and
+/// likely cause.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Group {
     pub id: String,
@@ -576,6 +686,9 @@ pub struct Group {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     pub kind: String,
+    /// The likely cause the cases share ([`At::cause`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<String>,
     pub cases: usize,
     /// One case that differs this way: a unit's mismatch, or an app case's name.
     pub example: Value,
@@ -592,8 +705,49 @@ impl Group {
         if let Some(path) = &self.path {
             out += &format!(" {path}");
         }
-        format!("{out} ({})", self.kind)
+        format!("{out} ({})", kind_text(&self.kind, self.cause.as_deref()))
     }
+
+    /// `e.g. count([1,2]) at return $, ...`: the group's example case, with where it came from.
+    /// A redacted example names its case by hash; an app case by its name.
+    pub fn example_line(&self) -> String {
+        let e = &self.example;
+        if let Some(name) = e.as_str() {
+            return format!("e.g. {name}");
+        }
+        let function = e["fn"].as_str().unwrap_or_default();
+        let mut out = match (e.get("case"), e["args"].as_array()) {
+            (Some(case), _) => {
+                format!("e.g. {function} case {}", case.as_str().unwrap_or_default())
+            }
+            (None, args) => {
+                let shown: Vec<String> = args.into_iter().flatten().map(Value::to_string).collect();
+                format!("e.g. {function}({})", shorten(&shown.join(", "), 80))
+            }
+        };
+        if e.get("case").is_none()
+            && let Ok(at) = serde_json::from_value::<At>(e["at"].clone())
+        {
+            out += &format!(" {}", at.describe());
+        }
+        if let Some(from) = e.get(crate::recording::FROM) {
+            out += &format!(
+                " [from {}]",
+                crate::recording::source_label(Some(from), true)
+            );
+        }
+        out
+    }
+}
+
+/// `text`, cut to `max` characters with `…` when longer.
+fn shorten(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max).collect();
+    out.push('…');
+    out
 }
 
 /// `$.items[2].name` as `$.items[].name`: the same difference at another index is the same.
@@ -634,13 +788,16 @@ fn fnv(bytes: &[u8]) -> u64 {
 }
 
 fn group_id(function: Option<&str>, at: &At, path: Option<&str>) -> String {
-    let key = format!(
+    let mut key = format!(
         "{}\0{}\0{}\0{}",
         function.unwrap_or_default(),
         at.channel,
         path.unwrap_or_default(),
         at.kind
     );
+    if let Some(cause) = &at.cause {
+        key += &format!("\0{cause}");
+    }
     format!("{:016x}", fnv(key.as_bytes()))[..8].to_string()
 }
 
@@ -670,6 +827,7 @@ impl Builder {
                     channel: at.channel.clone(),
                     path,
                     kind: at.kind.clone(),
+                    cause: at.cause.clone(),
                     cases: 1,
                     example: example(),
                 },
@@ -817,10 +975,13 @@ pub(crate) fn redact_path(path: &str) -> String {
     out
 }
 
-/// A mismatch as its shape: the function, a hash of the arguments, hashes of the results and
-/// where they part.
+/// A mismatch as its shape: the function, a hash of the arguments, hashes of the results, where
+/// they part, and where the case came from without its test name.
 pub fn redact_mismatch(m: &Value) -> Value {
     let mut out = json!({ "fn": m["fn"], "case": hash(&m["args"]) });
+    if let Some(from) = m.get(crate::recording::FROM) {
+        out[crate::recording::FROM] = crate::recording::redact_from(from);
+    }
     for (key, side) in [("expected_hash", "expected"), ("actual_hash", "actual")] {
         if let Some(h) = hashable(inner(&m[side])) {
             out[key] = Value::String(h);
@@ -1267,5 +1428,155 @@ mod tests {
         assert!(!text.contains("alice"), "{text}");
         let path = outcome.groups[0].path.as_deref().unwrap();
         assert!(path.starts_with(r##"$["#"##), "{path}");
+    }
+
+    fn cause(expected: Value, actual: Value) -> Option<String> {
+        locate_value(&json!({ "ok": expected }), &json!({ "ok": actual })).cause
+    }
+
+    #[test]
+    fn a_difference_names_its_likely_cause() {
+        assert_eq!(
+            cause(json!(0.30000000000000004), json!(0.3)).as_deref(),
+            Some("float rounding")
+        );
+        assert_eq!(cause(json!(1.5), json!(2.5)), None);
+        assert_eq!(cause(json!(1), json!(1.0)).as_deref(), Some("int vs float"));
+        assert_eq!(
+            cause(json!(12), json!("12")).as_deref(),
+            Some("number as text")
+        );
+        assert_eq!(
+            cause(json!([null]), json!([{ "$undefined": true }])).as_deref(),
+            Some("null vs undefined")
+        );
+        assert_eq!(
+            cause(json!({ "a": { "$undefined": true } }), json!({})).as_deref(),
+            Some("undefined vs missing")
+        );
+        assert_eq!(
+            cause(json!("a  b"), json!("a b")).as_deref(),
+            Some("whitespace")
+        );
+        assert_eq!(
+            cause(json!("Hello"), json!("hello")).as_deref(),
+            Some("letter case")
+        );
+        assert_eq!(
+            cause(json!("café"), json!("cafe")).as_deref(),
+            Some("unicode")
+        );
+        assert_eq!(cause(json!("abc"), json!("abd")), None);
+        let class = locate_value(
+            &json!({ "error": "bad", "error_type": "TypeError" }),
+            &json!({ "error": "bad", "error_type": "RangeError" }),
+        );
+        assert_eq!(
+            (class.channel.as_str(), class.cause.as_deref()),
+            ("throw", Some("error class"))
+        );
+        let message = locate_value(
+            &json!({ "error": "bad", "error_type": "TypeError" }),
+            &json!({ "error": "worse", "error_type": "TypeError" }),
+        );
+        assert_eq!(message.cause.as_deref(), Some("error message"));
+        assert_eq!(message.label(), "throw $ (value, error message)");
+    }
+
+    #[test]
+    fn groups_split_by_cause_and_keep_the_old_id_without_one() {
+        let m = |args: Value, e: Value, a: Value| json!({ "fn": "f", "args": args, "expected": { "ok": e }, "actual": { "ok": a } });
+        let groups = group_mismatches(&[
+            m(json!([1]), json!("Ab"), json!("ab")),
+            m(json!([2]), json!("Cd"), json!("cd")),
+            m(json!([3]), json!("x y"), json!("x  y")),
+            m(json!([4]), json!("abc"), json!("abd")),
+        ]);
+        assert_eq!(groups.len(), 3);
+        assert_eq!(
+            (groups[0].cases, groups[0].cause.as_deref()),
+            (2, Some("letter case"))
+        );
+        assert_eq!(groups[0].label(), "f: return $ (value, letter case)");
+        let plain = groups.iter().find(|g| g.cause.is_none()).unwrap();
+        let at = At {
+            channel: "return".into(),
+            ..At::new("value")
+        };
+        assert_eq!(plain.id, group_id(Some("f"), &at, Some("$")));
+    }
+
+    #[test]
+    fn a_group_example_shows_its_case_and_where_it_came_from() {
+        let mut mismatches = vec![json!({
+            "fn": "f",
+            "args": ["Ab"],
+            "expected": { "ok": "Ab" },
+            "actual": { "ok": "ab" },
+            "from": { "source": "tests", "test": "keeps Ab", "file": "t.test.ts", "line": 4 },
+        })];
+        let mut outcome = DiffOutcome {
+            mismatches: mismatches.clone(),
+            ..Default::default()
+        };
+        annotate(&mut outcome);
+        outcome.groups = group_mismatches(&outcome.mismatches);
+        assert_eq!(
+            outcome.groups[0].example_line(),
+            r#"e.g. f("Ab") at return $, char 0: expected "⟨A⟩b", got "⟨a⟩b" [from tests "keeps Ab" (t.test.ts:4)]"#
+        );
+        redact_diff(&mut outcome);
+        let line = outcome.groups[0].example_line();
+        assert!(line.starts_with("e.g. f case "), "{line}");
+        assert!(line.ends_with("[from tests (t.test.ts:4)]"), "{line}");
+        assert!(!format!("{:?}", outcome.mismatches).contains("keeps Ab"));
+        mismatches[0]["args"] = json!(["x".repeat(200)]);
+        let long = Group {
+            example: mismatches[0].clone(),
+            ..outcome.groups[0].clone()
+        };
+        assert!(long.example_line().contains('…'));
+    }
+
+    #[test]
+    fn mismatches_get_the_source_of_their_recorded_case() {
+        let dir = std::env::temp_dir().join(format!("ra-mismatch-sources-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(crate::harness::CASES),
+            concat!(
+                r#"{"fn":"f","args":[1],"ok":1}"#,
+                "\n",
+                r#"{"fn":"f","args":[2],"kwargs":{"by":3},"ok":6,"from":{"source":"tests","line":9}}"#,
+                "\n",
+                r#"{"class":"C","ctor":[1],"calls":[],"results":[{"ok":true}],"from":{"source":"inputs","line":2}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let mut mismatches = vec![
+            json!({ "fn": "f", "args": [1.0] }),
+            json!({ "fn": "f", "args": [2, { "by": 3 }] }),
+            json!({ "fn": "C", "args": [[1], []] }),
+            json!({ "fn": "g", "args": [] }),
+        ];
+        attach_sources(&mut mismatches, &dir);
+        let unknown = mismatches[0].get("from").cloned();
+        std::fs::write(
+            dir.join(crate::recording::RECORDED_FROM),
+            r#"{"sources": true}"#,
+        )
+        .unwrap();
+        attach_sources(&mut mismatches, &dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(unknown, None);
+        assert_eq!(mismatches[0]["from"], json!({ "source": "generated" }));
+        assert_eq!(
+            mismatches[1]["from"],
+            json!({ "source": "tests", "line": 9 })
+        );
+        assert_eq!(mismatches[2]["from"]["source"], "inputs");
+        assert_eq!(mismatches[3].get("from"), None);
     }
 }

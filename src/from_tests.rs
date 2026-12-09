@@ -7,7 +7,12 @@
 //! wrapping each exported function declaration, and are restored from a backup afterwards (also
 //! at the start of the next run, if a run was killed and the file was not edited since).
 //! Python: an import hook on `PYTHONPATH` wraps the functions when their module loads; no file
-//! changes.
+//! changes. Ruby: a `TracePoint` loaded with `RUBYOPT` sees each call to the unit's module
+//! functions (RSpec, Minitest, any runner); no file changes.
+//!
+//! Each captured call keeps where it came from as `from`: the test's name when the runner says
+//! it (Jest and Vitest `expect.getState()`, pytest's `PYTEST_CURRENT_TEST`, RSpec's current
+//! example, a unittest or Minitest `test_` method) and the test file and line that made the call.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -263,6 +268,7 @@ fn capture_with_max_bytes(
         .env("CI", "1");
     let mut skipped = Vec::new();
     let mut _hook_guard = None;
+    let mut _ruby_guard = None;
     let status = match m.language {
         Lang::Ts => {
             let guard = instrument_js(&m, &mut skipped)?;
@@ -294,8 +300,53 @@ fn capture_with_max_bytes(
                 .env("PYTHONDONTWRITEBYTECODE", "1");
             crate::process::status(&mut cmd, crate::process::TESTS)
         }
+        Lang::Ruby => {
+            let hook = run_dir.join(format!("hook-{run_id}"));
+            std::fs::create_dir_all(&hook)?;
+            _ruby_guard = Some(RemoveDirOnDrop(hook.clone()));
+            std::fs::write(hook.join(format!("{RUBY_HOOK}.rb")), ruby_hook())?;
+            let mut targets: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+            for (name, place) in crate::codegen_ruby::targets(&m)
+                .as_object()
+                .into_iter()
+                .flatten()
+            {
+                if let (Some(recv), Some(method)) = (place[0].as_str(), place[1].as_str()) {
+                    targets
+                        .entry(recv.to_string())
+                        .or_default()
+                        .insert(method.to_string(), name.clone());
+                }
+            }
+            let mut files = Vec::new();
+            for f in &m.exports {
+                files.push(
+                    m.root
+                        .join(&f.file)
+                        .canonical()?
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+            let want = serde_json::json!({ "targets": targets, "files": files });
+            let lib = std::env::join_paths(
+                std::iter::once(std::path::absolute(&hook)?).chain(
+                    std::env::var_os("RUBYLIB")
+                        .map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+                        .unwrap_or_default(),
+                ),
+            )?;
+            let opt = match std::env::var("RUBYOPT") {
+                Ok(rest) if !rest.trim().is_empty() => format!("-r{RUBY_HOOK} {rest}"),
+                _ => format!("-r{RUBY_HOOK}"),
+            };
+            cmd.env("RUBYLIB", lib)
+                .env("RUBYOPT", opt)
+                .env("RUST_ANYTHING_CAPTURE_FUNCS", serde_json::to_string(&want)?);
+            crate::process::status(&mut cmd, crate::process::TESTS)
+        }
         other => bail!(
-            "--from-tests captures TS/JS and Python test suites; this unit is {}",
+            "--from-tests captures TS/JS, Python and Ruby test suites; this unit is {}",
             other.name()
         ),
     }
@@ -336,7 +387,9 @@ fn capture_with_max_bytes(
             let Some(name) = call["fn"].as_str() else {
                 continue;
             };
-            if !exported.contains(name) || !call["args"].is_array() || !seen.insert(seen_key(line))
+            if !exported.contains(name)
+                || !call["args"].is_array()
+                || !seen.insert(seen_key(&call_key(&call, line)))
             {
                 continue;
             }
@@ -379,14 +432,40 @@ fn capture_with_max_bytes(
     ))
 }
 
+/// A captured call without where it came from: two tests that make the same call are one.
+fn call_key(call: &Value, line: &str) -> String {
+    match call.get(crate::recording::FROM) {
+        Some(_) => {
+            let mut bare = call.clone();
+            if let Some(map) = bare.as_object_mut() {
+                map.remove(crate::recording::FROM);
+            }
+            bare.to_string()
+        }
+        None => line.to_string(),
+    }
+}
+
 /// The inputs file `record` takes: the captured calls, after `own` inputs when there are some.
+/// The `own` lines keep their file and line as `from`, since `record` reads them from another
+/// file.
 pub fn with_own_inputs(crate_dir: &Path, own: Option<&Path>, captured: &Path) -> Result<PathBuf> {
     let Some(own) = own else {
         return Ok(captured.to_path_buf());
     };
-    let mut text =
-        std::fs::read_to_string(own).with_context(|| format!("reading {}", own.display()))?;
-    if !text.is_empty() && !text.ends_with('\n') {
+    let raw = std::fs::read_to_string(own).with_context(|| format!("reading {}", own.display()))?;
+    let mut text = String::with_capacity(raw.len());
+    for (i, line) in crate::lang::without_bom(&raw).lines().enumerate() {
+        if line.trim().is_empty() {
+            text.push_str(line);
+        } else {
+            let from = serde_json::json!({
+                "source": "inputs",
+                "file": own.display().to_string(),
+                "line": i + 1,
+            });
+            text.push_str(&crate::recording::with_from(line, &from));
+        }
         text.push('\n');
     }
     text += &std::fs::read_to_string(captured)?;
@@ -591,21 +670,55 @@ const JS_CAPTURE: &str = r#"// rust-anything record --from-tests: removed when t
   // The built-in name of a typed array, which a subclass cannot change.
   const __raTypedName = globalThis.Object.getOwnPropertyDescriptor(globalThis.Object.getPrototypeOf(globalThis.Uint8Array.prototype), globalThis.Symbol.toStringTag).get
 __CODEC__
+  const __raFrom = () => {
+    const from = { source: 'tests' }
+    try {
+      const state = globalThis.expect?.getState?.()
+      if (state && typeof state.currentTestName === 'string' && state.currentTestName) from.test = state.currentTestName
+      const cwd = globalThis.process?.cwd?.() ?? ''
+      let self = null
+      let fallback = null
+      for (const frame of globalThis.String(new globalThis.Error().stack ?? '').split('\n')) {
+        const m = /((?:file:\/\/)?(?:\/|[A-Za-z]:[\\/])[^():]*):(\d+):\d+\)?\s*$/.exec(frame)
+        if (!m) continue
+        const file = m[1].replace(/^file:\/\//, '')
+        if (self === null) {
+          self = file
+          continue
+        }
+        if (file === self || file.includes('node_modules')) continue
+        const rel = cwd && file.startsWith(cwd + '/') ? file.slice(cwd.length + 1) : file
+        const at = { file: rel, line: globalThis.Number(m[2]) }
+        if (/(^|[\\/._-])(test|spec)s?([\\/._-]|$)|__tests__/.test(rel)) {
+          fallback = at
+          break
+        }
+        if (fallback === null) fallback = at
+      }
+      if (fallback !== null) {
+        from.file = fallback.file
+        from.line = fallback.line
+      }
+    } catch {}
+    return from
+  }
   const __raWrap = (name, orig) => {
     if (!__raFs || !__raOut || typeof orig !== 'function') return orig
     const wrapped = function (...args) {
       if (!__raState.capped) {
         try {
-          const line = globalThis.JSON.stringify({ fn: name, args: globalThis.Array.from(args, a => __raEnc(a)) })
+          const call = { fn: name, args: globalThis.Array.from(args, a => __raEnc(a)) }
+          const key = globalThis.JSON.stringify(call)
           let seen = __raState.seen.get(name)
           if (!seen) {
             seen = new globalThis.Set()
             __raState.seen.set(name, seen)
           }
-          if (!seen.has(line)) {
+          if (!seen.has(key)) {
+            const line = globalThis.JSON.stringify({ ...call, from: __raFrom() })
             const buf = globalThis.Buffer.from(line + '\n', 'utf8')
             if (seen.size < __raMaxSeen && __raState.seenBytes < __raMaxSeenBytes) {
-              seen.add(line)
+              seen.add(key)
               __raState.seenBytes += buf.length
             }
             const fd = __raOpen()
@@ -693,6 +806,165 @@ fn js_names() -> regex::Regex {
     .expect("valid regex")
 }
 
+/// The name of the Ruby capture hook, loaded with `RUBYOPT=-r<name>` from a folder on `RUBYLIB`.
+const RUBY_HOOK: &str = "rust_anything_capture";
+
+fn ruby_hook() -> String {
+    RUBY_HOOK_RB
+        .replace("__CODEC__", crate::codegen_ruby::codec())
+        .replace("__MAX_SEEN__", &MAX_SEEN_PER_FN.to_string())
+        .replace("__MAX_SEEN_BYTES__", &MAX_SEEN_BYTES.to_string())
+        .replace("__DEFAULT_CAP__", &DEFAULT_MAX_BYTES.to_string())
+}
+
+const RUBY_HOOK_RB: &str = r##"# rust-anything record --from-tests: records the calls the tests make to the unit's functions.
+require "json"
+__CODEC__
+module RustAnythingCapture
+  OUT = ENV["RUST_ANYTHING_CAPTURE"]
+  WANT = JSON.parse(ENV["RUST_ANYTHING_CAPTURE_FUNCS"] || "{}")
+  TARGETS = WANT["targets"] || {}
+  UNIT = (WANT["files"] || []).to_h { |f| [f, true] }
+  NAMES = TARGETS.values.flat_map(&:keys).to_h { |n| [n.to_sym, true] }
+  MAX_SEEN = __MAX_SEEN__
+  MAX_SEEN_BYTES = __MAX_SEEN_BYTES__
+  CAP = (Integer(ENV["RUST_ANYTHING_CAPTURE_MAX_BYTES"] || "", exception: false) || 0).then { |c| c.positive? ? c : __DEFAULT_CAP__ }
+  SELF = File.realpath(__FILE__)
+  LOCK = Mutex.new
+  @seen = Hash.new { |h, k| h[k] = {} }
+  @seen_bytes = 0
+  @capped = false
+
+  def self.data?(v, depth = 0)
+    return false if depth > 64
+
+    case v
+    when Integer, Float, String, Symbol, true, false, nil then true
+    when Array then v.all? { |x| data?(x, depth + 1) }
+    when Hash then v.all? { |k, x| data?(k, depth + 1) && data?(x, depth + 1) }
+    else false
+    end
+  end
+
+  def self.real(path)
+    File.realpath(path)
+  rescue StandardError
+    path
+  end
+
+  def self.from_info
+    from = { "source" => "tests" }
+    if defined?(::RSpec) && ::RSpec.respond_to?(:current_example) && (example = ::RSpec.current_example)
+      from["test"] = example.full_description
+    end
+    cwd = "#{Dir.pwd}/"
+    fallback = nil
+    caller_locations.each do |loc|
+      path = loc.absolute_path || loc.path
+      next if path.nil? || path.start_with?("<") || path.include?("/gems/")
+
+      full = real(path)
+      next if full == SELF || UNIT.key?(full)
+
+      rel = path.start_with?(cwd) ? path[cwd.size..] : path
+      if rel.match?(%r{(\A|/)(test|spec)s?/|_(test|spec)\.rb\z|(\A|/)test_[^/]*\.rb\z})
+        from["file"] = rel
+        from["line"] = loc.lineno
+        label = loc.label.to_s.sub(/\Ablock in /, "")
+        from["test"] ||= label if label.split("#").last.to_s.start_with?("test_")
+        return from
+      end
+      fallback ||= [rel, loc.lineno]
+    end
+    from["file"], from["line"] = fallback if fallback
+    from
+  rescue StandardError
+    from
+  end
+
+  def self.record(name, args, kwargs)
+    return if @capped || OUT.nil?
+    return unless args.all? { |a| data?(a) } && kwargs.values.all? { |v| data?(v) }
+
+    call = { "fn" => name, "args" => RustAnythingCodec.enc(args) }
+    call["kwargs"] = kwargs.to_h { |k, v| [k.to_s, RustAnythingCodec.enc(v)] } unless kwargs.empty?
+    key = JSON.generate(call)
+    LOCK.synchronize do
+      seen = @seen[name]
+      return if seen.key?(key)
+
+      line = JSON.generate(call.merge("from" => from_info))
+      bytes = line.bytesize + 1
+      if seen.size < MAX_SEEN && @seen_bytes < MAX_SEEN_BYTES
+        seen[key] = true
+        @seen_bytes += bytes
+      end
+      File.open(OUT, "a") do |f|
+        if f.size + bytes > CAP
+          @capped = true
+          f.write("{\"__ra_capped\":true}\n")
+        else
+          f.write("#{line}\n")
+        end
+      end
+    end
+  rescue StandardError
+    nil
+  end
+
+  def self.arguments(tp)
+    b = tp.binding
+    args = []
+    kwargs = {}
+    tp.parameters.each do |kind, name|
+      case kind
+      when :req, :opt
+        return nil unless name
+
+        args << b.local_variable_get(name)
+      when :rest
+        return nil if name.nil? || name == :*
+
+        args.concat(b.local_variable_get(name))
+      when :keyreq, :key
+        return nil unless name
+
+        kwargs[name] = b.local_variable_get(name)
+      when :keyrest
+        return nil if name.nil? || name == :**
+
+        kwargs.merge!(b.local_variable_get(name))
+      when :block, :nokey then nil
+      else return nil
+      end
+    end
+    [args, kwargs]
+  rescue StandardError
+    nil
+  end
+
+  TRACE = TracePoint.new(:call) do |tp|
+    next unless NAMES[tp.method_id]
+    next if Thread.current[:rust_anything_capturing]
+
+    recv = tp.self
+    next unless recv.is_a?(Module)
+
+    name = TARGETS.dig(recv.name.to_s, tp.method_id.to_s)
+    next unless name
+
+    Thread.current[:rust_anything_capturing] = true
+    begin
+      found = arguments(tp)
+      record(name, *found) if found
+    ensure
+      Thread.current[:rust_anything_capturing] = false
+    end
+  end
+  TRACE.enable if OUT && !TARGETS.empty?
+end
+"##;
+
 fn python_hook() -> String {
     let driver = crate::harness_py::DRIVER_PY;
     // From the marker list `enc` reads to `dec`: the encoder and every name it uses.
@@ -760,7 +1032,45 @@ def _close():
 atexit.register(_close)
 
 
-def _record_line(name, line):
+_SELF = {os.path.realpath(__file__)} | {os.path.realpath(p) for p in _WANT}
+
+
+def _from():
+    frm = {"source": "tests"}
+    try:
+        current = os.environ.get("PYTEST_CURRENT_TEST")
+        if current:
+            frm["test"] = current.rsplit(" (", 1)[0]
+        cwd = os.getcwd()
+        fallback = None
+        f = sys._getframe(1)
+        while f is not None:
+            path = f.f_code.co_filename
+            if (
+                path.startswith("<")
+                or "site-packages" in path
+                or os.path.realpath(path) in _SELF
+            ):
+                f = f.f_back
+                continue
+            rel = os.path.relpath(path, cwd) if os.path.isabs(path) else path
+            base = os.path.basename(path)
+            if base.startswith("test") or base.endswith("_test.py") or "tests" in rel.split(os.sep)[:-1]:
+                frm["file"], frm["line"] = rel, f.f_lineno
+                if "test" not in frm and f.f_code.co_name.startswith("test"):
+                    frm["test"] = getattr(f.f_code, "co_qualname", f.f_code.co_name)
+                return frm
+            if fallback is None:
+                fallback = (rel, f.f_lineno)
+            f = f.f_back
+        if fallback is not None:
+            frm["file"], frm["line"] = fallback
+    except Exception:
+        pass
+    return frm
+
+
+def _record_line(name, key, case):
     global _FH, _PID, _SEEN_BYTES, _CAPPED
     with _LOCK:
         if _CAPPED or not _OUT:
@@ -778,11 +1088,12 @@ def _record_line(name, line):
         if seen is None:
             seen = set()
             _SEEN[name] = seen
-        if line in seen:
+        if key in seen:
             return
+        line = json.dumps({**case, "from": _from()}, ensure_ascii=False, allow_nan=False)
         nbytes = len(line.encode("utf-8")) + 1
         if len(seen) < _MAX_SEEN and _SEEN_BYTES < _MAX_SEEN_BYTES:
-            seen.add(line)
+            seen.add(key)
             _SEEN_BYTES += nbytes
         if _FH is None:
             _FH = open(_OUT, "a", encoding="utf-8", newline="\n", buffering=1)
@@ -810,8 +1121,8 @@ def _wrap(name, orig):
                 # Keyword-only arguments, and those named after a skipped default.
                 if bound.kwargs:
                     case["kwargs"] = {k: enc(v) for k, v in bound.kwargs.items()}
-                line = json.dumps(case, ensure_ascii=False, allow_nan=False)
-                _record_line(name, line)
+                key = json.dumps(case, ensure_ascii=False, allow_nan=False)
+                _record_line(name, key, case)
             except Exception:
                 pass
         return orig(*args, **kwargs)
@@ -1152,6 +1463,151 @@ mod tests {
         assert_eq!(cap.per_function.get("add"), Some(&11));
         assert_eq!(cap.stopped_at_bytes, None);
         assert_eq!(cap.capped_notice(), None);
+    }
+
+    #[test]
+    fn js_hook_keeps_the_test_file_and_line_of_each_call() {
+        if !have_node() {
+            return;
+        }
+        let (_, m) = unit("js-from", LIB);
+        std::fs::write(m.root.join("package.json"), r#"{"type":"module"}"#).unwrap();
+        std::fs::write(
+            m.root.join("add.test.ts"),
+            "import { add } from './lib.ts'\nadd(1, 2)\nadd(1, 2)\nadd(3, 4)\n",
+        )
+        .unwrap();
+        let crate_dir = m.root.join("port");
+        save_manifest(&crate_dir, &m);
+        let (cap, _) = capture_with_max_bytes(
+            &crate_dir,
+            &["node".into(), "add.test.ts".into()],
+            DEFAULT_MAX_BYTES,
+        )
+        .unwrap();
+        let inputs = read(&cap.inputs);
+        let _ = std::fs::remove_dir_all(&m.root);
+        assert_eq!(
+            inputs,
+            "{\"fn\":\"add\",\"args\":[1,2],\"from\":{\"source\":\"tests\",\"file\":\"add.test.ts\",\"line\":2}}\n\
+             {\"fn\":\"add\",\"args\":[3,4],\"from\":{\"source\":\"tests\",\"file\":\"add.test.ts\",\"line\":4}}\n"
+        );
+    }
+
+    #[test]
+    fn python_hook_keeps_the_test_name_file_and_line() {
+        let Some(py) = find_python() else {
+            return;
+        };
+        let root = std::env::temp_dir().join(format!(
+            "rust-anything-from-tests-py-from-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("tests")).unwrap();
+        std::fs::write(root.join("tests/__init__.py"), "").unwrap();
+        std::fs::write(
+            root.join("lib.py"),
+            "def add(a: int, b: int) -> int:\n    return a + b\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("tests/test_add.py"),
+            "import unittest\nfrom lib import add\n\nclass T(unittest.TestCase):\n    def test_sum(self):\n        add(1, 2)\n        add(1, 2)\n",
+        )
+        .unwrap();
+        let m = Manifest {
+            schema: String::new(),
+            root: root.clone(),
+            root_written: None,
+            unit: "lib.py".into(),
+            language: Lang::Python,
+            kind: crate::bridge::Kind::Pyo3,
+            crate_name: "lib-rs".into(),
+            exports: vec![crate::ts::exports::ExportedFn {
+                name: "add".into(),
+                file: "lib.py".into(),
+                line: 1,
+                ..Default::default()
+            }],
+            classes: Vec::new(),
+            js_only: Vec::new(),
+            batches: Vec::new(),
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            end_state: None,
+            domain: Default::default(),
+        };
+        let crate_dir = root.join("port");
+        save_manifest(&crate_dir, &m);
+        let (cap, _) = capture_with_max_bytes(
+            &crate_dir,
+            &[py.into(), "-m".into(), "unittest".into()],
+            DEFAULT_MAX_BYTES,
+        )
+        .unwrap();
+        let inputs = read(&cap.inputs);
+        let _ = std::fs::remove_dir_all(&root);
+        let line: Value = serde_json::from_str(inputs.trim()).unwrap();
+        assert_eq!(inputs.lines().count(), 1, "{inputs}");
+        assert_eq!(line["from"]["source"], "tests");
+        assert_eq!(line["from"]["file"], "tests/test_add.py");
+        assert_eq!(line["from"]["line"], 6);
+        assert!(
+            line["from"]["test"]
+                .as_str()
+                .is_some_and(|t| t.ends_with("test_sum")),
+            "{inputs}"
+        );
+    }
+
+    #[test]
+    fn a_captured_call_is_one_call_whatever_test_made_it() {
+        let a: Value = serde_json::from_str(r#"{"fn":"f","args":[1],"from":{"line":1}}"#).unwrap();
+        let b: Value = serde_json::from_str(r#"{"fn":"f","args":[1],"from":{"line":2}}"#).unwrap();
+        assert_eq!(call_key(&a, ""), call_key(&b, ""));
+        let plain = r#"{"fn":"f","args":[1]}"#;
+        assert_eq!(
+            call_key(&serde_json::from_str(plain).unwrap(), plain),
+            plain
+        );
+    }
+
+    #[test]
+    fn own_inputs_keep_their_file_and_line() {
+        let dir = std::env::temp_dir().join(format!(
+            "rust-anything-from-tests-own-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let own = dir.join("own.jsonl");
+        let captured = dir.join("captured.jsonl");
+        std::fs::write(
+            &own,
+            "{\"fn\":\"f\",\"args\":[1]}\n\n{\"fn\":\"f\",\"args\":[2]}",
+        )
+        .unwrap();
+        std::fs::write(
+            &captured,
+            "{\"fn\":\"f\",\"args\":[3],\"from\":{\"source\":\"tests\"}}\n",
+        )
+        .unwrap();
+        let combined = read(&with_own_inputs(&dir, Some(&own), &captured).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+        let lines: Vec<&str> = combined.lines().collect();
+        assert!(
+            lines[0].ends_with(&format!(
+                ",\"from\":{{\"source\":\"inputs\",\"file\":{:?},\"line\":1}}}}",
+                own.display().to_string()
+            )),
+            "{combined}"
+        );
+        assert_eq!(lines[1], "");
+        assert!(lines[2].contains("\"line\":3}"), "{combined}");
+        assert!(lines[3].ends_with("{\"source\":\"tests\"}}"), "{combined}");
     }
 
     #[test]

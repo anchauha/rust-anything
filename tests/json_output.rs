@@ -396,5 +396,18 @@ fn cases_summarizes_a_recording_per_function() {
     let text = run(&["cases", "--stats"], Some(&dir));
     let text = String::from_utf8_lossy(&text.stdout);
     assert!(text.contains("args[0]: $utf16 1, string 1"), "{text}");
+    assert_eq!(f["sources"], serde_json::json!({"unknown": 2}));
+    let out = run(&["cases", "--minimize", "--json"], Some(&dir));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v = json(&out);
+    assert_eq!(v["schema"], "rust-anything/minimize@1");
+    assert_eq!(
+        (v["cases"].as_u64(), v["written"].as_bool()),
+        (Some(2), Some(false))
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

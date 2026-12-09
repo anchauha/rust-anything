@@ -41,6 +41,14 @@ fn missing(runtime: &str, why: &str) -> bool {
 }
 
 /// Whether `program` runs; skips (or, when required, fails) the test when it does not.
+/// A recording without the `from` that `--inputs` lines carry, so lines compare by what they hold.
+pub fn without_sources(cases: &str) -> String {
+    regex::Regex::new(r#","from":\{[^{}]*\}"#)
+        .unwrap()
+        .replace_all(cases, "")
+        .into_owned()
+}
+
 pub fn have(program: &str) -> bool {
     runs(program, version_args(program)) || missing(program, "was not found")
 }

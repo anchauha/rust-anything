@@ -161,6 +161,7 @@ fn ruby_records_nil_for_a_required_nilable_parameter() {
     let cases = std::fs::read_to_string(&recorded.path)
         .unwrap()
         .replace(r#","post":true"#, "");
+    let cases = common::without_sources(&cases);
     assert_eq!((recorded.cases, recorded.errors), (3, 0), "{cases}");
     for line in [
         r#"{"fn":"or_zero","args":[{"$undefined":true}],"ok":0}"#,

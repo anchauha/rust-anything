@@ -246,8 +246,9 @@ enum Cmd {
         #[arg(long)]
         again: bool,
     },
-    /// What the recording holds: per function, its cases, how many threw and the errors thrown
-    /// most.
+    /// What the recording holds: per function, its cases, how many threw, the errors thrown
+    /// most and where the cases came from (generated, inputs, tests, fuzz). Read-only, except
+    /// `--minimize --write`.
     Cases {
         /// Crate folder made by `bridge`.
         #[arg(default_value = ".", value_parser = absolute)]
@@ -257,6 +258,14 @@ enum Cmd {
         /// `$num`, ...) appear.
         #[arg(long)]
         stats: bool,
+        /// List the cases that add nothing new: exact duplicates, and generated cases whose
+        /// argument shapes and outcome another case already has. Cases from tests, inputs files and
+        /// fuzz finds stay. Writes nothing without `--write`.
+        #[arg(long, conflicts_with = "stats")]
+        minimize: bool,
+        /// With `--minimize`: drop those cases from cases.jsonl.
+        #[arg(long, requires = "minimize")]
+        write: bool,
         /// Print the machine-readable report as JSON.
         #[arg(long)]
         json: bool,
@@ -324,6 +333,9 @@ enum Cmd {
         /// How many mismatches of `--group` to print.
         #[arg(long, value_name = "N", default_value_t = 5, requires = "group")]
         show: usize,
+        /// List every mismatch, not only the first 20 (the groups always count them all).
+        #[arg(long)]
+        all: bool,
         /// Print the machine-readable report as JSON.
         #[arg(long)]
         json: bool,
@@ -1260,6 +1272,9 @@ fn group_lines(groups: &[rust_anything::mismatch::Group], cases: usize) -> Vec<S
     )];
     for g in groups {
         lines.push(format!("  {:>4}  {}  {}", g.cases, g.id, g.label()));
+        if !g.example.is_null() && g.example != serde_json::json!({}) {
+            lines.push(format!("              {}", g.example_line()));
+        }
     }
     lines
 }
@@ -2017,13 +2032,33 @@ fn run() -> Result<ExitCode> {
         }
         Cmd::Cases {
             crate_dir,
+            minimize: true,
+            write,
+            json,
+            ..
+        } => {
+            let report = rust_anything::cases::minimize(&crate_dir, write)?;
+            if json {
+                say!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                say_raw!("{}", rust_anything::cases::minimize_text(&report));
+            }
+        }
+        Cmd::Cases {
+            crate_dir,
             stats,
             json,
+            ..
         } => {
             let cases = rust_anything::cases::read(&crate_dir)?;
-            let summaries = rust_anything::cases::summaries(&cases);
+            let mut summaries = rust_anything::cases::summaries(&cases);
+            rust_anything::cases::count_sources(
+                &mut summaries,
+                &cases,
+                rust_anything::recording::sources_kept(&crate_dir),
+            );
             let warnings = rust_anything::cases::throw_warnings(&summaries);
-            let stats = stats.then(|| rust_anything::cases::stats(&cases));
+            let stats = stats.then(|| rust_anything::cases::stats(&cases, &summaries));
             if json {
                 let mut report = serde_json::json!({
                     "cases": cases.len(),
@@ -2139,6 +2174,7 @@ fn run() -> Result<ExitCode> {
             functions,
             group,
             show,
+            all,
             json,
             node_args,
         } => {
@@ -2174,7 +2210,9 @@ fn run() -> Result<ExitCode> {
                 Some(id) => Some(harness::group_examples(&d, id, show)?),
                 None => None,
             };
-            harness::shown_only(&mut d);
+            if !all {
+                harness::shown_only(&mut d);
+            }
             if let Some((_, examples)) = picked.as_ref() {
                 d.mismatches = examples.clone();
             }
@@ -2305,6 +2343,12 @@ fn run() -> Result<ExitCode> {
                         serde_json::from_value::<rust_anything::mismatch::At>(m["at"].clone())
                     {
                         say!("  {}", at.describe());
+                    }
+                    if let Some(from) = m.get(rust_anything::recording::FROM) {
+                        say!(
+                            "  from {}",
+                            rust_anything::recording::source_label(Some(from), true)
+                        );
                     }
                 }
             }
@@ -3791,6 +3835,7 @@ mod tests {
             channel: "return vs throw".into(),
             path: None,
             kind: "type".into(),
+            cause: None,
             cases,
             example: json!({}),
         }
