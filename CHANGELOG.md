@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `analyze` stops on a C++ codebase instead of reading it as C. A folder with more C++ files
+  (`.cpp`, `.cc`, `.hpp`, `.mm` and the like) than `.c` files was detected as C because of its
+  `.h` headers, and the C adapter failed on almost every file and planned around the errors
+  (JavaScriptCore: 1,992 of 2,014 files). It now says there is no C++ adapter yet and points at
+  `app record`/`app replay`; `--lang c` still analyzes the `.c` and `.h` files, with that warning
+  (#2078).
 - Batch checks decode Python's `{"$float": "1.0"}` marker. A unit whose recorded results are
   all whole-valued floats made `batch_check`'s `decode_f64` skip every case, so `go` and `gate`
   failed with "0 recorded cases matched" while `diff` matched them all (#2072).
