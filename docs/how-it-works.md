@@ -671,7 +671,8 @@ usually lives outside the recording, so know where the edges are:
   email, and `--db-reset`/`--db-dump` the database's state after each case
   ([Side effects](whole-apps.md#side-effects-email-webhooks-and-databases)). HTTPS calls through
   the proxy show only the host, and anything the app reaches some other way (a message queue,
-  signals) is still not compared.
+  signals) is still not compared. What to port on purpose there (concurrency limits, retries,
+  timeouts): [Behavior beyond output](porting-guide.md#behavior-beyond-output).
 - **Other platforms.** A recording shows behavior on the machine that ran it. C whose results
   depend on type sizes, endianness or the compiler can behave differently on the target; `analyze`
   keeps hardware-facing C in C for that reason.

@@ -195,6 +195,17 @@ Rust 并不自动更快。一个小函数如果每次都要跨桥接调用一次
 
 **代理。** `rust-anything setup` 会把它加到 Claude Code、Codex、Cursor、Gemini CLI 和 OpenCode 中。其他 MCP 客户端可以运行 `rust-anything mcp`，这个 skill 也可以用 `npx skills add erkamyaman/rust-anything` 单独安装（见[安装](install.md)）。
 
+## Shopify 是怎么做的
+
+Shopify 用大约 90 天把 Storefront Renderer 从 Ruby 重写为 Rust，赶上了 Black Friday。Rust 由代理编写，保存下来的 Ruby 行为示例（他们称为 spec）评判每一次改动：[90 days to Black Friday](https://shopify.engineering/rust)（Logan Martel，2026 年 12 月）。文章中的数字：
+
+- 第一天通过 20 个 spec，最后超过 34,000 个；
+- 到 Black Friday 合并了将近 20,000 个 PR；
+- CPU 只用 Ruby 的一半，响应时间中位数也只有一半，服务器响应时间中位数下降 48%；
+- Black Friday 和 Cyber Monday 的五天里处理了约 3,500 亿个请求，没有发生一次 incident。
+
+Shopify 没有使用 Rust Anything。这是同一种方法，为你的应用打包好了：录制的 case 就是 spec，`diff`、`gate` 和 `app replay` 在本地评判每一次改动，`fuzz --keep`、`shadow` 和 `app shadow --keep` 找出没人写过的 case，front door 带着 kill switch 一次迁移一个单元。他们的文章教了什么，以及每一部分由哪个命令完成：[移植指南](porting-guide.md)和 [rollout](rollout.md)。
+
 ## 语言
 
 | 语言 | 状态 | 检查对象 |

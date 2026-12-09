@@ -158,6 +158,17 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **에이전트.** `rust-anything setup`은 Claude Code, Codex, Cursor, Gemini CLI, OpenCode에 추가합니다. 다른 MCP 클라이언트는 `rust-anything mcp`를 실행할 수 있고, 스킬은 `npx skills add erkamyaman/rust-anything`로 따로 설치할 수도 있습니다([설치](install.md) 참고).
 
+## Shopify는 어떻게 했나
+
+Shopify는 Storefront Renderer를 약 90일 만에 Ruby에서 Rust로 다시 작성해 Black Friday에 맞췄습니다. Rust는 에이전트가 작성했고, 저장해 둔 Ruby 동작 예시(그들은 spec이라고 부릅니다)가 모든 변경을 판정했습니다: [90 days to Black Friday](https://shopify.engineering/rust)(Logan Martel, 2026년 12월). 글에 나온 수치는 다음과 같습니다.
+
+- 첫날 20개의 spec이 통과했고, 마지막에는 34,000개가 넘었습니다.
+- Black Friday까지 20,000개 가까운 PR이 머지되었습니다.
+- Ruby 대비 CPU는 절반, 응답 시간 중앙값도 절반이었고, 서버 응답 시간 중앙값은 48% 줄었습니다.
+- Black Friday와 Cyber Monday 닷새 동안 약 3,500억 건의 요청을 처리했고, incident는 한 건도 없었습니다.
+
+Shopify는 Rust Anything을 쓰지 않았습니다. 같은 접근 방식을 여러분의 앱에 맞게 묶은 것입니다. 기록된 case가 spec이고, `diff`, `gate`, `app replay`가 모든 변경을 로컬에서 판정하며, `fuzz --keep`, `shadow`, `app shadow --keep`가 아무도 작성하지 않은 case를 찾고, front door가 kill switch와 함께 유닛을 하나씩 옮깁니다. 그들의 글이 알려 주는 것과 각 부분을 맡는 명령: [porting 가이드](porting-guide.md)와 [rollout](rollout.md).
+
 ## 언어
 
 | 언어 | 상태 | 확인 대상 |

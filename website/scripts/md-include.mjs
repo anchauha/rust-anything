@@ -42,6 +42,9 @@ const LINK_MAP = {
   'docs/real-world.md#fixtures-written-to-stress-the-tool': '/docs/real-world/fixtures',
   'docs/real-world.md#external-libraries-static-only': '/docs/real-world/fixtures',
   'docs/real-world-languages.md': '/docs/real-world/six-languages',
+  'docs/porting-guide.md': '/docs/guides/porting',
+  'docs/rollout.md': '/docs/guides/rollout',
+  'docs/porting-guide.md#behavior-beyond-output': '/docs/guides/porting#behavior-beyond-output',
 }
 
 export function githubSlug(text) {

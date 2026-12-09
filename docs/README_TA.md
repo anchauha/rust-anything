@@ -162,6 +162,17 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **Agents.** `rust-anything setup` Claude Code, Codex, Cursor, Gemini CLI மற்றும் OpenCode-ல இதை சேர்க்கும். வேற எந்த MCP client-உம் `rust-anything mcp` run பண்ணலாம்; `npx skills add erkamyaman/rust-anything` வழியா skill-ஐ தனியாவும் install பண்ணலாம் ([install](install.md) பாருங்க).
 
+## Shopify இதை எப்படி செஞ்சாங்க
+
+Shopify தங்களோட Storefront Renderer-ஐ சுமார் 90 நாள்ல Ruby-ல இருந்து Rust-க்கு மறுபடி எழுதினாங்க, Black Friday-க்கு சரியான நேரத்துல. Rust-ஐ agents எழுதினாங்க, Ruby behavior-ஓட சேமிச்ச உதாரணங்கள் (அவங்க அதை spec-னு சொல்றாங்க) ஒவ்வொரு மாற்றத்தையும் சரிபார்த்துச்சு: [90 days to Black Friday](https://shopify.engineering/rust) (Logan Martel, டிசம்பர் 2026). Article-ல இருக்கற எண்கள்:
+
+- முதல் நாள் 20 spec pass ஆச்சு, கடைசியில 34,000-க்கும் மேல;
+- Black Friday-க்குள்ள கிட்டத்தட்ட 20,000 PR merge ஆச்சு;
+- Ruby-ஐ விட பாதி CPU, பாதி median response time; median server response time 48% குறைஞ்சது;
+- Black Friday, Cyber Monday அஞ்சு நாள்ல சுமார் 350 பில்லியன் requests, ஒரு incident கூட இல்லாம.
+
+Shopify Rust Anything-ஐ பயன்படுத்தல. இது அதே approach தான், உங்க app-க்காக pack பண்ணது: record பண்ண cases தான் specs, `diff`, `gate`, `app replay` ஒவ்வொரு மாற்றத்தையும் local-ஆ சரிபார்க்கும், `fuzz --keep`, `shadow`, `app shadow --keep` யாரும் எழுதாத cases-ஐ கண்டுபிடிக்கும், front door ஒரு kill switch-ஓட ஒரு நேரத்துல ஒரு unit-ஐ நகர்த்தும். அவங்க write-up என்ன கத்துக்குடுக்குது, ஒவ்வொரு பகுதியையும் எந்த command செய்யுது: [porting guide](porting-guide.md), [rollout](rollout.md).
+
 ## மொழிகள்
 
 | மொழி | Status | எதுல check பண்ணோம் |

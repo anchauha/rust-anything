@@ -160,6 +160,17 @@ nix run github:erkamyaman/rust-anything                                # Nix
 
 **เอเจนต์** `rust-anything setup` เพิ่มเข้าไปใน Claude Code, Codex, Cursor, Gemini CLI และ OpenCode ไคลเอนต์ MCP อื่นใดก็รัน `rust-anything mcp` ได้ และสกิลยังติดตั้งแยกได้ด้วย `npx skills add erkamyaman/rust-anything` (ดู[การติดตั้ง](install.md))
 
+## Shopify ทำอย่างไร
+
+Shopify เขียน Storefront Renderer ใหม่จาก Ruby เป็น Rust ในเวลาประมาณ 90 วัน ทันช่วง Black Friday โดยให้เอเจนต์เขียน Rust และใช้ตัวอย่างพฤติกรรมของ Ruby ที่บันทึกไว้ (พวกเขาเรียกว่า spec) ตัดสินทุกการเปลี่ยนแปลง: [90 days to Black Friday](https://shopify.engineering/rust) (Logan Martel, ธันวาคม 2026) ตัวเลขตามบทความ:
+
+- spec ผ่าน 20 ตัวในวันแรก และมากกว่า 34,000 ตัวในตอนท้าย
+- merge PR เกือบ 20,000 รายการก่อน Black Friday
+- ใช้ CPU ครึ่งหนึ่งและเวลาตอบสนองมัธยฐานครึ่งหนึ่งของ Ruby โดยเวลาตอบสนองมัธยฐานของเซิร์ฟเวอร์ลดลง 48%
+- รับ request ประมาณ 350,000 ล้านครั้งในห้าวันของ Black Friday และ Cyber Monday โดยไม่มี incident แม้แต่ครั้งเดียว
+
+Shopify ไม่ได้ใช้ Rust Anything แต่เป็นแนวทางเดียวกันที่จัดมาให้ใช้กับแอปของคุณ: case ที่บันทึกไว้คือ spec, `diff`, `gate` และ `app replay` ตัดสินทุกการเปลี่ยนแปลงบนเครื่อง, `fuzz --keep`, `shadow` และ `app shadow --keep` หา case ที่ไม่มีใครเขียน และ front door ย้ายทีละยูนิตพร้อม kill switch สิ่งที่บทความของพวกเขาสอน และคำสั่งไหนทำส่วนไหน: [คู่มือ porting](porting-guide.md) และ [rollout](rollout.md)
+
 ## ภาษา
 
 | ภาษา | สถานะ | ตรวจกับ |
