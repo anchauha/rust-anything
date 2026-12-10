@@ -205,6 +205,43 @@ fn go_bridges_slice_mutators_and_printers_and_keeps_what_it_cannot_see() {
     );
 }
 
+/// Ruby's parent, effective and group id calls read the same process as `Process.pid` and
+/// `Process.uid`, so an export that uses one stays in Ruby while its pure neighbour is bridged.
+#[test]
+fn ruby_keeps_process_identity_reads() {
+    let (exports, kept) = bridge_one(
+        Lang::Ruby,
+        "ids.rb",
+        "module Ids\n\
+         # @return [Integer]\n\
+         def self.ppid\n    Process.ppid\nend\n\n\
+         # @return [Integer]\n\
+         def self.gid\n    Process.gid\nend\n\n\
+         # @return [Integer]\n\
+         def self.euid\n    Process.euid\nend\n\n\
+         # @return [Integer]\n\
+         def self.egid\n    Process.egid\nend\n\n\
+         # @return [Array<Integer>]\n\
+         def self.groups\n    Process.groups\nend\n\n\
+         # @return [Integer]\n\
+         def self.pid\n    Process.pid\nend\n\n\
+         # @return [Integer]\n\
+         def self.uid\n    Process.uid\nend\n\n\
+         # @param n [Integer]\n\
+         # @return [Integer]\n\
+         def self.twice(n)\n    n * 2\nend\nend\n",
+    );
+    for name in ["ppid", "gid", "euid", "egid", "groups", "pid", "uid"] {
+        assert!(
+            kept.iter().any(|k| {
+                k.starts_with(&format!("{name}: ")) && k.contains("reads the environment")
+            }),
+            "{name}: {kept:?}"
+        );
+    }
+    assert_eq!(exports, ["twice"], "kept {kept:?}");
+}
+
 /// Every identity call of Go's `os` package reads the machine, and `go doc os` lists six:
 /// `Getpid`, `Getppid`, `Getuid`, `Geteuid`, `Getgid` and `Getegid`. `Geteuid` and `Getegid` were
 /// left out, so a function that read either was bridged and a port that reads nothing matched the

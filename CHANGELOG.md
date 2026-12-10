@@ -16,6 +16,10 @@
   JSON and MCP output, and keeps the known-failure mark on remaining mismatches. Before,
   fixed entries could expose arguments and redacted mismatches lost their known-failure mark
   (#2028).
+- Ruby: an export that calls `Process.ppid`, `Process.euid`, `Process.gid`, `Process.egid` or
+  `Process.groups` stays in Ruby, and `analyze` lists it as reading shared state. Before, such an
+  export came out ready and `bridge` scaffolded it, so the port would read the deploying machine's
+  ids.
 - `analyze` and `bridge` warn about a ported function that logs or warns. A function whose only side
   effect is Python `logging` (including a module-level `logger = logging.getLogger(__name__)`),
   Python `warnings.warn` or TS/JS `process.emitWarning` is still ported, and its unit's notes now
@@ -27,6 +31,8 @@
   other reasons a function stays in the original are unchanged.
 - Python: an export that calls `os.getppid()`, `os.geteuid()`, `os.getegid()` or
   `os.getgroups()` stays in Python, and `analyze` lists it as reading shared state. Before, such an
+- Ruby: an export that calls `Process.ppid`, `Process.euid`, `Process.gid`, `Process.egid` or
+  `Process.groups` stays in Ruby, and `analyze` lists it as reading shared state. Before, such an
   export came out ready and `bridge` scaffolded it, so the port would read the deploying machine's
   ids.
 - `gate` runs [Anneal](https://github.com/google/anneal) on a crate that keeps `unsafe` (#2000).
