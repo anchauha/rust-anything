@@ -2190,6 +2190,7 @@ pub fn to_ts_type(hint: &str) -> String {
             .map(|a| match a.trim() {
                 "True" => "true".to_string(),
                 "False" => "false".to_string(),
+                "None" => "undefined".to_string(),
                 a => a.replace('"', "'"),
             })
             .collect::<Vec<_>>()
@@ -2250,6 +2251,7 @@ mod tests {
         assert_eq!(to_ts_type("Literal['a', \"b\"]"), "'a' | 'b'");
         assert_eq!(to_ts_type("Literal[1, 2, -3]"), "1 | 2 | -3");
         assert_eq!(to_ts_type("Literal[True, False]"), "true | false");
+        assert_eq!(to_ts_type("Literal[1, None]"), "1 | undefined");
         assert_eq!(to_ts_type("list[Literal[3, 4]]"), "(3 | 4)[]");
         assert_eq!(to_ts_type("Annotated[int, \"items per page\"]"), "int");
         assert_eq!(

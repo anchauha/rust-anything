@@ -100,6 +100,7 @@ Types are read from the hints. `typing.` and quotes around a forward reference a
 | `Literal['a', 'b']` | `String` | |
 | `Literal[1, 2, 3]` | `i64` | `record` passes the listed values |
 | `Literal[True, False]` | `bool` | |
+| `Literal[1, None]` | `Option<i64>` | |
 | `Annotated[int, "..."]`, `typing.Annotated[int, Field()]` | `i64` | the type before the metadata |
 | `Any`, `object` | `serde_json::Value` | |
 | `Callable[[int], int]` | refused | takes or returns a function |

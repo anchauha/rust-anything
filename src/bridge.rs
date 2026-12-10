@@ -4515,6 +4515,10 @@ mod tests {
         assert_eq!(RType::from_ts("'a' | 'b'").rust(), "String");
         assert_eq!(RType::from_ts("1 | 2 | -3").rust(), "i64");
         assert_eq!(RType::from_ts("1 | 2 | undefined").rust(), "Option<i64>");
+        assert_eq!(
+            RType::from_ts(&crate::lang::python::to_ts_type("Literal[1, None]")).rust(),
+            "Option<i64>"
+        );
         assert_eq!(RType::from_ts("true | false").rust(), "bool");
         assert_eq!(RType::from_ts("1 | 'a'").rust(), "serde_json::Value");
         assert_eq!(RType::from_ts("1.5 | 2").rust(), "serde_json::Value");
